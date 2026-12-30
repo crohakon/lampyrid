@@ -784,12 +784,39 @@ class Controller:
     def save_schedules(self, items):
         _write_json(SCHEDULES_FILE, items)
 
+    def schedule_error(self, sc):
+        """Human-readable problem with a stored schedule's time, or None."""
+        t = sc.get("time")
+        if not isinstance(t, dict):
+            return "missing time"
+        kind = t.get("kind", "clock")
+        if kind == "clock":
+            try:
+                _parse_minutes(t.get("time", "00:00"))
+            except Exception as e:  # noqa: BLE001
+                return str(e)
+            return None
+        if kind in ("sunrise", "sunset"):
+            try:
+                offset = int(t.get("offset", 0))
+            except (TypeError, ValueError):
+                return "bad offset"
+            if not -180 <= offset <= 180:
+                return "offset out of range"
+            return None
+        return f"bad time kind {kind!r}"
+
     def resolve_time(self, sc, d: date):
         """Full aware datetime for a schedule whose base day is `d`.
 
         Solar offsets can push the event onto the next date; the returned
-        datetime carries the real date, no wrap-around.
+        datetime carries the real date, no wrap-around. Returns None for an
+        invalid schedule (logged), so one bad entry never stops the rest.
         """
+        err = self.schedule_error(sc)
+        if err:
+            log.warning("schedule %s has an invalid time: %s", sc.get("id"), err)
+            return None
         t = sc["time"]
         kind = t.get("kind", "clock")
         if kind == "clock":
@@ -1244,6 +1271,7 @@ def make_app(ctrl: Controller) -> web.Application:
                 "days": s.get("days", []), "time": s.get("time", {}),
                 "target": s.get("target", "all"), "action": s.get("action", {}),
                 "ramp_minutes": s.get("ramp_minutes", 0),
+                "invalid": ctrl.schedule_error(s),
             })
         return web.json_response({"ok": True, "schedules": out, "resolved": resolved,
                                   "conflicts": ctrl.conflicts()})

@@ -1546,7 +1546,8 @@ function renderSchedList() {
   schedules.forEach(sc => {
     const row = document.createElement('div'); row.className = 'srow' + (sc.enabled ? '' : ' off');
     const tRes = (resolved[sc.id] || [])[selectedDay];
-    const tTxt = sc.time.kind === 'clock' ? fmtMin((() => { const [h,m] = sc.time.time.split(':').map(Number); return h*60+m; })())
+    const tTxt = sc.invalid ? `⚠ invalid time (${sc.invalid})`
+      : sc.time.kind === 'clock' ? fmtMin((() => { const [h,m] = sc.time.time.split(':').map(Number); return h*60+m; })())
       : `${timeLabel(sc.time)}${tRes ? ' (' + fmtRes(tRes) + ')' : ''}`;
     row.innerHTML = `
       <span class="sdot" style="background:${esc(sc.owner_color)}" title="${esc(sc.owner_name)}"></span>
