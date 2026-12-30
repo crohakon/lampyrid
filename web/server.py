@@ -489,30 +489,61 @@ class Controller:
     def cancel_ramps(self, bulb: str = "all"):
         if bulb == "all":
             keys = list(self.ramps)
-        else:
-            keys = [k for k in self.ramps if k in (bulb, "all")]
+            for k in keys:
+                t = self.ramps.pop(k, None)
+                if t:
+                    t.cancel()
+            return
+        keys = [k for k in self.ramps if k in (bulb, "all")]
         for k in keys:
-            t = self.ramps.pop(k, None)
-            if t:
-                t.cancel()
+            t = self.ramps.get(k)
+            if t is None:
+                continue
+            if k == "all" and getattr(t, "_ramp_exclude", None) is not None:
+                # A whole-house fade: drop just this bulb from it so the
+                # remaining bulbs still finish (including the final off).
+                t._ramp_exclude.add(bulb)
+                remaining = [b for b in self.bulbs if b not in t._ramp_exclude]
+                if remaining:
+                    continue
+            self.ramps.pop(k, None)
+            t.cancel()
 
     def start_ramp(self, bulb: str, start: int, end: int, minutes: float, then_off: bool = False):
         self.cancel_ramps(bulb)
+        exclude = set()
         task = asyncio.get_running_loop().create_task(
-            self._ramp(bulb, start, end, minutes, then_off))
+            self._ramp(bulb, start, end, minutes, then_off, exclude))
+        task._ramp_exclude = exclude
         self.ramps[bulb] = task
 
-    async def _ramp(self, bulb, start, end, minutes, then_off):
+    def _ramp_targets(self, bulb, exclude):
+        """Targets to send to: 'all' only when no bulb is excluded."""
+        if bulb != "all":
+            return [bulb] if (bulb in self.bulbs and bulb not in exclude) else []
+        remaining = [b for b in self.bulbs if b not in exclude]
+        if not remaining:
+            return []
+        return ["all"] if len(remaining) == len(self.bulbs) else remaining
+
+    async def _ramp(self, bulb, start, end, minutes, then_off, exclude=None):
+        exclude = exclude if exclude is not None else set()
         try:
             minutes = max(0.1, float(minutes))
             steps = max(2, min(120, int(round(minutes * 2))))
             interval = minutes * 60.0 / steps
             for i in range(1, steps + 1):
                 await asyncio.sleep(interval)
+                targets = self._ramp_targets(bulb, exclude)
+                if not targets:
+                    return
                 val = int(round(start + (end - start) * i / steps))
-                await self._send(bulb, "bright", max(1, val) if end > 0 else val)
+                level = max(1, val) if end > 0 else val
+                for tgt in targets:
+                    await self._send(tgt, "bright", level)
             if then_off:
-                await self._send(bulb, "off", None)
+                for tgt in self._ramp_targets(bulb, exclude):
+                    await self._send(tgt, "off", None)
         except asyncio.CancelledError:
             pass
         except Exception as e:  # noqa: BLE001
