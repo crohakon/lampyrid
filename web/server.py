@@ -14,6 +14,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import os
 import secrets
 import time
@@ -45,6 +46,10 @@ DEFAULT_ALLOW_NET = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0
 GRACE_SECONDS = 300          # schedule catch-up window
 SCHEDULE_TICK = 5.0          # scheduler loop interval
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+PIN_MAX_FAILS = 5            # misses before the first block
+PIN_BASE_BLOCK = 30          # seconds blocked after the 5th miss
+PIN_MAX_BLOCK = 900          # 15 minutes cap
+PIN_MAX_ENTRIES = 1024       # bound on the (profile, client) tracking table
 
 log = logging.getLogger("lampyrid")
 
@@ -54,6 +59,55 @@ log = logging.getLogger("lampyrid")
 # --------------------------------------------------------------------------
 def _hash_pin(pin: str, salt: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), 100_000).hex()
+
+
+class PinLimiter:
+    """Lockout for PIN guesses, keyed by (profile id, client address).
+
+    After PIN_MAX_FAILS misses the key is blocked for PIN_BASE_BLOCK seconds;
+    each further miss doubles the block up to PIN_MAX_BLOCK. A successful
+    unlock clears the key. The table is bounded: expired entries are pruned
+    and, if still full, the oldest entry is dropped.
+    """
+
+    def __init__(self, clock=time.monotonic, max_entries=PIN_MAX_ENTRIES):
+        self.clock = clock
+        self.max_entries = max_entries
+        self._entries = {}   # key -> {"fails": int, "blocked_until": float, "last": float}
+
+    def retry_after(self, key) -> int:
+        """Seconds the key is still blocked for (0 = not blocked)."""
+        e = self._entries.get(key)
+        if not e:
+            return 0
+        left = e["blocked_until"] - self.clock()
+        return int(math.ceil(left)) if left > 0 else 0
+
+    def fail(self, key) -> int:
+        now = self.clock()
+        e = self._entries.get(key)
+        if e is None:
+            if len(self._entries) >= self.max_entries:
+                self._prune(now)
+            e = self._entries[key] = {"fails": 0, "blocked_until": 0.0, "last": now}
+        e["fails"] += 1
+        e["last"] = now
+        if e["fails"] >= PIN_MAX_FAILS:
+            delay = min(PIN_MAX_BLOCK,
+                        PIN_BASE_BLOCK * (2 ** (e["fails"] - PIN_MAX_FAILS)))
+            e["blocked_until"] = now + delay
+        return self.retry_after(key)
+
+    def success(self, key):
+        self._entries.pop(key, None)
+
+    def _prune(self, now):
+        for k in [k for k, e in self._entries.items()
+                  if e["blocked_until"] <= now and now - e["last"] > PIN_BASE_BLOCK]:
+            self._entries.pop(k, None)
+        while len(self._entries) >= self.max_entries:
+            oldest = min(self._entries, key=lambda k: self._entries[k]["last"])
+            self._entries.pop(oldest, None)
 
 
 def _read_json(path: Path, default):
@@ -120,7 +174,9 @@ class Controller:
         self._cfg_mtime = self._mtime(CFG)
         self.tokens = {}          # token -> profile id
         self.ramps = {}           # target name ("all" or bulb) -> asyncio.Task
-        self.fired = set()        # (schedule id, date iso)
+        self.fired = set()        # (schedule id, date iso, time)
+        self.pin_limiter = PinLimiter()
+        self._unlock_lock = asyncio.Lock()
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
@@ -735,10 +791,23 @@ def make_app(ctrl: Controller) -> web.Application:
     # ---- unlock --------------------------------------------------------
     async def api_unlock(req):
         body = await req.json()
-        pid = body.get("profile", "")
-        token = ctrl.unlock(pid, body.get("pin"))
-        if not token:
-            return web.json_response({"ok": False, "error": "bad PIN"}, status=403)
+        pid = str(body.get("profile", ""))
+        pin = body.get("pin")
+        key = (pid, req.remote or "")
+        # One unlock attempt at a time so parallel guesses cannot slip past
+        # the limit; the slow PIN hash runs in a worker thread.
+        async with ctrl._unlock_lock:
+            wait = ctrl.pin_limiter.retry_after(key)
+            if wait:
+                return web.json_response(
+                    {"ok": False, "error": f"too many attempts, try again in {wait}s",
+                     "retry_after": wait}, status=429,
+                    headers={"Retry-After": str(wait)})
+            token = await asyncio.to_thread(ctrl.unlock, pid, pin)
+            if not token:
+                ctrl.pin_limiter.fail(key)
+                return web.json_response({"ok": False, "error": "bad PIN"}, status=403)
+            ctrl.pin_limiter.success(key)
         p = ctrl.profile(pid)
         return web.json_response({"ok": True, "token": token, "profile": _profile_public(p)})
 

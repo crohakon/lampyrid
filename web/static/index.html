@@ -567,9 +567,9 @@ async function api(method, url, body, auth = false) {
   const r = await fetch(url, opt);
   if (r.status === 401) { throw Object.assign(new Error('locked'), {locked: true}); }
   if (!r.ok) {
-    let msg = r.statusText;
-    try { const j = await r.json(); msg = j.error || msg; } catch (e) {}
-    throw new Error(msg);
+    let msg = r.statusText, extra = {};
+    try { const j = await r.json(); msg = j.error || msg; extra = j; } catch (e) {}
+    throw Object.assign(new Error(msg), { status: r.status, retry_after: extra.retry_after });
   }
   return r.json();
 }
@@ -748,7 +748,11 @@ async function submitPin() {
     await onUnlocked(j.token, j.profile);
   } catch (e) {
     pinBuf = ''; drawPin();
-    $('pinErr').textContent = 'Wrong PIN — try again';
+    if (e.status === 429) {
+      $('pinErr').textContent = `Too many attempts — try again in ${Math.ceil(e.retry_after || 0)}s`;
+    } else {
+      $('pinErr').textContent = 'Wrong PIN — try again';
+    }
   }
 }
 async function doUnlock(p, pin) {
