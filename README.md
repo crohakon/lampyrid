@@ -108,7 +108,8 @@ Features at a glance: per-bulb cards with on/off, brightness, white temp, standa
 ## Security notes
 
 - Anyone in BLE range of your bulbs who has your mesh name/password/LTK can control them; the physical switch is your only other control. Take the mesh credentials seriously (0600 config, don't commit it).
-- The web app is meant for a trusted LAN. It binds `0.0.0.0` on the configured port, refuses non-private source addresses unless you widen `allow_net`, and requires a profile token (`X-Lampyrid-Token`) for every `/api/command`. There is no TLS — put it behind a reverse proxy with HTTPS, or keep it on LAN/VPN only.
+- The web app is meant for a trusted LAN. It binds `0.0.0.0` on the configured port, refuses non-private source addresses unless you widen `allow_net`, and requires a profile token (`X-Lampyrid-Token`) for every `/api/*` request except `/api/unlock` and `/api/public`. There is no TLS — keep it on LAN/VPN only, or put it behind a reverse proxy with HTTPS.
+- **Reverse proxy caveat:** behind a reverse proxy the server only sees the proxy's own address (often `127.0.0.1`), so `allow_net` cannot tell clients apart and effectively stops filtering. `X-Forwarded-For` / `Forwarded` / `X-Real-IP` headers are deliberately ignored and not trusted for access control. If you use a proxy, let the proxy do the client IP filtering (and TLS) and keep the backend reachable only by the proxy; Lampyrid has no built-in proxy support.
 - PINs are stored as PBKDF2-SHA256 hashes (100k iterations, per-profile salt); tokens are random and live in memory, so restarting the server logs everyone out.
 - Credentials and PINs are never logged.
 
