@@ -1,0 +1,21 @@
+# systemd user unit for the Lampyrid web app.
+# Adjust the paths to where you cloned the repo (this assumes ~/lampyrid with
+# its virtualenv in ~/lampyrid/.venv), then:
+#   mkdir -p ~/.config/systemd/user
+#   cp packaging/lampyrid-web.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now lampyrid-web.service
+#   loginctl enable-linger "$USER"        # keep it running when you're logged out
+
+[Unit]
+Description=Lampyrid local web app (BLE mesh lights)
+After=bluetooth.target
+Wants=bluetooth.target
+
+[Service]
+WorkingDirectory=%h/lampyrid/web
+ExecStart=%h/lampyrid/.venv/bin/python %h/lampyrid/web/server.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

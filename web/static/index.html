@@ -1,0 +1,1696 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1113">
+<title>Lampyrid</title>
+<link rel="manifest" href="/static/manifest.json">
+<link rel="icon" type="image/png" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+  :root {
+    --bg: #0e1113;
+    --card: #171b1f;
+    --card-2: #1e2328;
+    --line: #2a3138;
+    --text: #e6edf3;
+    --muted: #8b98a5;
+    --accent: #34d399;
+    --accent-dim: #1d5b45;
+    --danger: #f87171;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); -webkit-font-smoothing: antialiased; }
+  body.guest .full-only { display: none !important; }
+  main { max-width: 980px; margin: 0 auto; padding: 14px 14px 40px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 2px 16px; }
+  h1 { font-size: 1.25rem; font-weight: 650; margin: 0; letter-spacing: .2px; }
+  .hright { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; font-size: .78rem; color: var(--muted);
+          background: var(--card); border: 1px solid var(--line); padding: 5px 10px; border-radius: 999px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--accent); }
+  .dot.err { background: var(--danger); }
+  .cur { width: 14px; height: 14px; border-radius: 50%; flex: 0 0 auto; border: 1px solid rgba(255,255,255,.3);
+         box-shadow: 0 0 0 2px rgba(0,0,0,.35); }
+  .sw.active { box-shadow: 0 0 0 3px var(--accent), 0 0 0 5px rgba(0,0,0,.55); }
+  .profile-chip { display: inline-flex; align-items: center; gap: 7px; font-size: .85rem; font-weight: 600;
+                  background: var(--card); border: 1px solid var(--line); color: var(--text);
+                  padding: 7px 12px; border-radius: 999px; cursor: pointer; min-height: 38px; }
+  .pdot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+  .panel + .panel, .panel + .grid, .grid + .panel { margin-top: 12px; }
+  .panel h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .panelhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .muted { color: var(--muted); font-size: .78rem; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .row + .row { margin-top: 12px; }
+  button { font: inherit; color: inherit; }
+  .btn { appearance: none; border: 1px solid var(--line); background: var(--card-2); color: var(--text);
+         padding: 10px 16px; border-radius: 12px; font-size: .95rem; font-weight: 550; cursor: pointer;
+         min-height: 44px; transition: background .15s, border-color .15s, transform .05s; }
+  .btn:active { transform: scale(.97); }
+  .btn.primary { background: var(--accent-dim); border-color: var(--accent); color: #eafff5; }
+  .btn.on { background: var(--accent-dim); border-color: var(--accent); color: #eafff5; }
+  .btn.flash { background: var(--accent-dim); border-color: var(--accent); color: #eafff5; transition: none; }
+  .btn.small { min-height: 36px; padding: 6px 12px; font-size: .85rem; border-radius: 10px; }
+  .btn.danger { color: #ffd9d9; border-color: #6b2b2b; background: #2a1717; }
+  .btn:disabled { opacity: .5; }
+  .grow { flex: 1 1 auto; }
+  .swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+  .sw { width: 30px; height: 30px; border-radius: 50%; border: 2px solid rgba(255,255,255,.15); padding: 0;
+        cursor: pointer; flex: 0 0 auto; }
+  @media (min-width: 640px) { .swatches { gap: 10px; } .sw { width: 34px; height: 34px; } }
+  input[type=range] { touch-action: pan-y; }   /* vertical swipe on a slider scrolls instead of changing it */
+  .sw:active { transform: scale(.92); }
+  .sw.white { background: radial-gradient(circle at 35% 30%, #ffffff, #cfd8e0); }
+  .swwarm { background: radial-gradient(circle at 35% 30%, #fff0cf, #ffb454); }
+  .sw.red { background: #ff3b30; } .sw.orange { background: #ff9500; } .sw.yellow { background: #ffd60a; }
+  .sw.green { background: #30d158; } .sw.blue { background: #0a84ff; } .sw.purple { background: #bf5af2; }
+  .sw.pink { background: #ff2d95; }
+  .sw.custombtn { background: conic-gradient(from 0deg, #ff3b30, #ff9500, #ffd60a, #30d158, #0a84ff, #bf5af2, #ff2d95, #ff3b30);
+                  color: #111; font-weight: 800; display: flex; align-items: center; justify-content: center; font-size: 18px; line-height: 1; }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 32px; background: transparent; margin: 0; }
+  input[type=range]::-webkit-slider-runnable-track { height: 8px; border-radius: 999px; background: var(--card-2); border: 1px solid var(--line); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; border-radius: 50%;
+      background: var(--accent); margin-top: -10px; border: 2px solid var(--bg); box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+  input[type=range]::-moz-range-track { height: 8px; border-radius: 999px; background: var(--card-2); border: 1px solid var(--line); }
+  input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); border: 2px solid var(--bg); }
+  .slider-wrap { display: flex; align-items: center; gap: 10px; }
+  .slider-wrap label { font-size: .82rem; color: var(--muted); min-width: 74px; }
+  .slider-wrap .val { font-size: .82rem; color: var(--text); min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 14px; }
+  .bulb { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+  .bulb .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .bulb .name { font-weight: 650; font-size: 1rem; text-transform: capitalize; }
+  .bulb .sub { font-size: .78rem; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .toggle { min-width: 84px; }
+  .bulb .block { margin-top: 10px; }
+  /* groups */
+  .group { border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: var(--card-2); }
+  .group + .group { margin-top: 12px; }
+  .group.drop-hint { border-color: var(--accent); }
+  .group-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .group-head .name { flex: 1; font-weight: 650; font-size: 1rem; }
+  .group .row { gap: 10px; }
+  .group .block { margin-top: 10px; }
+  .group .slider-wrap { margin-bottom: 4px; }
+  .grow-row { display: flex; align-items: center; gap: 9px; padding: 9px 2px; border-top: 1px solid var(--line); cursor: pointer; }
+  .grow-row .grow-name { flex: 1; font-size: .95rem; text-transform: capitalize; }
+  .grow-row .chev { color: var(--muted); font-size: .8rem; width: 16px; text-align: center; }
+  .grow-row .cur { width: 12px; height: 12px; }
+  .grow-expand { padding: 4px 0 8px; }
+  .grow-expand .bulb { background: var(--card); }
+  .bulb.dragging { opacity: .45; }
+  .modal .movelist .pickbtn.cur { border-color: var(--accent); }
+  #toast { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+           background: var(--card-2); border: 1px solid var(--accent); color: var(--text); padding: 8px 14px; border-radius: 999px;
+           font-size: .82rem; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 90vw; z-index: 30; }
+  #toast.show { opacity: 1; }
+
+  /* presets */
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .preset { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--card-2); }
+  .preset button.apply { border: none; background: none; color: var(--text); font: inherit; padding: 9px 14px; cursor: pointer; min-height: 40px; }
+  .preset button.apply:active { background: var(--accent-dim); }
+  .preset button.del { border: none; border-left: 1px solid var(--line); background: none; color: var(--muted); padding: 0 10px; cursor: pointer; font-size: 1rem; }
+  .preset .gpin { font-size: .7rem; color: var(--muted); padding: 2px 6px; align-self: center; }
+  .gpresets { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 14px; }
+  .gpresets .gbtn { appearance: none; border: 1px solid var(--line); background: var(--card-2); color: var(--text);
+                    font: inherit; font-size: 1.05rem; font-weight: 600; padding: 18px 12px; border-radius: 14px; cursor: pointer; min-height: 64px; }
+  #guestBulbsGrid .gbtn { text-transform: capitalize; }
+  .gpresets .gbtn.on { background: var(--accent-dim); border-color: var(--accent); color: #eafff5; }
+
+  /* schedules */
+  .days { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .daybtn { border: 1px solid var(--line); background: var(--card-2); color: var(--muted); font: inherit; font-size: .8rem;
+            padding: 6px 12px; border-radius: 999px; cursor: pointer; min-height: 34px; }
+  .daybtn.active { background: var(--accent-dim); border-color: var(--accent); color: #eafff5; }
+  .tlwrap { position: relative; margin: 10px 0 2px; padding-top: 6px; }
+  .tl { position: relative; height: 30px; border-radius: 8px; background: var(--card-2); border: 1px solid var(--line); }
+  .tl .hgrid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); opacity: .7; }
+  .tl .mk { position: absolute; top: 50%; width: 16px; height: 16px; margin-left: -8px; margin-top: -8px; border-radius: 50%;
+            border: 2px solid var(--bg); cursor: pointer; box-shadow: 0 0 0 1px rgba(255,255,255,.15); }
+  .tl-labels { position: relative; height: 16px; font-size: .68rem; color: var(--muted); }
+  .tl-labels span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  .conflict { font-size: .8rem; color: #ffd479; background: #2a2414; border: 1px solid #5b4a1d; border-radius: 10px; padding: 6px 10px; margin-top: 8px; }
+  .slist { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .srow { display: flex; align-items: center; gap: 10px; background: var(--card-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; flex-wrap: wrap; }
+  .srow .sdot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
+  .srow .sname { font-weight: 650; }
+  .srow .sinfo { font-size: .78rem; color: var(--muted); }
+  .srow .sgrow { flex: 1 1 auto; min-width: 160px; }
+  .srow.off .sname, .srow.off .sinfo { opacity: .55; }
+  .srow .sbtns { display: flex; gap: 6px; align-items: center; }
+  .sw-track { width: 44px; height: 26px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); position: relative; cursor: pointer; }
+  .sw-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: var(--muted); transition: left .15s, background .15s; }
+  .sw-track.on { background: var(--accent-dim); border-color: var(--accent); }
+  .sw-track.on::after { left: 20px; background: var(--accent); }
+
+  /* modals */
+  .modal-back { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 20; }
+  .modal { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; width: 100%; max-width: 520px; max-height: 92vh; overflow: auto; }
+  .modal h3 { margin: 0 0 12px; font-size: 1.05rem; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: .78rem; color: var(--muted); margin-bottom: 5px; }
+  .field input[type=text], .field input[type=number], .field input[type=time], .field select {
+    width: 100%; font: inherit; color: var(--text); background: var(--card-2); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; min-height: 44px; }
+  .field select option { background: #171b1f; }
+  .field.row2 { display: flex; gap: 10px; }
+  .field.row2 > div { flex: 1; }
+  .daypick { display: flex; gap: 6px; flex-wrap: wrap; }
+  .daypick .daybtn.on { background: var(--accent-dim); border-color: var(--accent); color: #eafff5; }
+  .modal .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  .pin-dots { text-align: center; font-size: 1.6rem; letter-spacing: .35em; margin: 6px 0 4px; min-height: 2rem; }
+  .pin-err { text-align: center; color: var(--danger); font-size: .82rem; min-height: 1.1rem; margin-bottom: 4px; }
+  .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .keypad button { font-size: 1.25rem; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card-2); color: var(--text); cursor: pointer; min-height: 52px; }
+  .keypad button:active { background: var(--accent-dim); }
+  .picklist { display: flex; flex-direction: column; gap: 8px; }
+  .pickbtn { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); background: var(--card-2);
+             border-radius: 12px; padding: 12px 14px; font: inherit; color: var(--text); cursor: pointer; font-size: 1rem; text-align: left; min-height: 52px; }
+  .pickbtn .lock { margin-left: auto; font-size: .8rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Lampyrid</h1>
+    <div class="hright">
+      <button class="profile-chip" id="profileChip" title="Switch profile">
+        <span class="pdot" id="profileDot"></span><span id="profileName">…</span>
+      </button>
+      <span class="chip"><span id="dot" class="dot"></span><span id="statusText">…</span></span>
+    </div>
+  </header>
+
+  <!-- Guest simplified view -->
+  <section class="panel" id="guestPanel" style="display:none">
+    <h2 id="guestHeading">Lights</h2>
+    <div class="row" id="guestAllRow">
+      <button class="btn" id="guestAllOn">All on</button>
+      <button class="btn" id="guestAllOff">All off</button>
+    </div>
+    <div class="gpresets" id="guestBulbsGrid"></div>
+    <h2 style="margin-top:16px">Presets</h2>
+    <div class="gpresets" id="guestPresets"></div>
+  </section>
+
+  <!-- Presets -->
+  <section class="panel full-only" id="presetsPanel">
+    <div class="panelhead"><h2>Presets</h2><span class="muted" id="presetsOwner"></span></div>
+    <div class="presets" id="presetsList"></div>
+    <div class="row">
+      <button class="btn small" id="savePresetBtn">＋ Save current…</button>
+      <button class="btn small" id="guestCfgBtn">Configure guest access…</button>
+    </div>
+  </section>
+
+  <!-- All lights / bulbs / schedules -->
+  <section class="panel full-only" id="allPanel">
+    <h2>All lights</h2>
+    <div class="row">
+      <button class="btn" data-action="all-on">All on</button>
+      <button class="btn" data-action="all-off">All off</button>
+    </div>
+    <div class="row">
+      <div class="slider-wrap grow">
+        <label>Brightness</label>
+        <input type="range" id="all-bright" min="0" max="100" value="100">
+        <span class="val" id="all-bright-val">100%</span>
+      </div>
+    </div>
+    <div class="row">
+      <div class="slider-wrap grow">
+        <label>White temp</label>
+        <input type="range" id="all-temp" min="0" max="100" value="50">
+        <span class="val" id="all-temp-val">50</span>
+      </div>
+    </div>
+    <div class="row">
+      <div class="swatches" id="allSwatches"></div>
+    </div>
+    <div class="row">
+      <button class="btn small" id="manageColorsBtn">Manage custom colours…</button>
+    </div>
+  </section>
+
+  <!-- Groups -->
+  <section class="panel full-only" id="groupsPanel">
+    <div class="panelhead"><h2>Groups</h2><button class="btn small" id="newGroupBtn">＋ New group</button></div>
+    <div id="groups"></div>
+    <div class="muted" id="groupsEmpty">No groups yet — create one, then drag a bulb tile into it (or use the ⋯ button on a tile / long-press its name).</div>
+  </section>
+
+  <div class="grid full-only" id="bulbs"></div>
+
+  <section class="panel full-only" id="schedulesPanel">
+    <div class="panelhead"><h2>Schedules</h2><button class="btn small" id="addSchedBtn">＋ Add schedule</button></div>
+    <div class="days" id="dayTabs"></div>
+    <div class="tlwrap">
+      <div class="tl" id="timeline"></div>
+      <div class="tl-labels" id="tlLabels"></div>
+    </div>
+    <div id="conflictList"></div>
+    <div class="slist" id="schedList"></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<!-- profile picker -->
+<div class="modal-back" id="modalPicker" style="display:none">
+  <div class="modal">
+    <h3>Who's using the lights?</h3>
+    <div class="picklist" id="pickerList"></div>
+    <div class="actions">
+      <button class="btn small" id="changePinBtn" style="display:none">Change PIN…</button>
+    </div>
+  </div>
+</div>
+
+<!-- PIN entry -->
+<div class="modal-back" id="modalPin" style="display:none">
+  <div class="modal" style="max-width:340px">
+    <h3 id="pinTitle">Enter PIN</h3>
+    <div class="pin-dots" id="pinDots"></div>
+    <div class="pin-err" id="pinErr"></div>
+    <div class="keypad" id="keypad">
+      <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
+      <button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button>
+      <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button>
+      <button data-k="cancel" style="font-size:.8rem">Cancel</button>
+      <button data-k="0">0</button>
+      <button data-k="del" style="font-size:.9rem">⌫</button>
+    </div>
+  </div>
+</div>
+
+<!-- save preset -->
+<div class="modal-back" id="modalPreset" style="display:none">
+  <div class="modal">
+    <h3>Save preset</h3>
+    <div class="field">
+      <label>Name</label>
+      <input type="text" id="presetName" maxlength="40" placeholder="e.g. Evening">
+    </div>
+    <div class="field">
+      <label>Bulbs included in this preset</label>
+      <div class="row" style="margin-bottom:6px">
+        <button class="btn small" type="button" id="presetBulbsAll">Select all</button>
+        <button class="btn small" type="button" id="presetBulbsNone">None</button>
+      </div>
+      <div id="presetBulbs" class="picklist" style="gap:4px"></div>
+    </div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:.9rem">
+        <input type="checkbox" id="presetGuest"> Also show in Guest view
+      </label>
+    </div>
+    <div class="actions">
+      <button class="btn" id="presetCancel">Cancel</button>
+      <button class="btn primary" id="presetSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- configure guest access -->
+<div class="modal-back" id="modalGuest" style="display:none">
+  <div class="modal">
+    <h3>Configure guest access</h3>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:.9rem">
+        <input type="checkbox" id="guestAllowAll"> Allow “All on / All off” buttons
+      </label>
+    </div>
+    <div class="field">
+      <label>Groups Guest can turn on / off (adds all their bulbs)</label>
+      <div id="guestCfgGroups" class="picklist" style="gap:4px"></div>
+    </div>
+    <div class="field">
+      <label>Individual lights Guest can turn on / off</label>
+      <div id="guestCfgBulbs" class="picklist" style="gap:4px"></div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="guestCfgCancel">Cancel</button>
+      <button class="btn primary" id="guestCfgSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- custom colour dialog -->
+<div class="modal-back" id="modalColor" style="display:none">
+  <div class="modal" style="max-width:420px">
+    <h3>Custom colour</h3>
+    <div class="row" style="gap:14px; align-items:center; margin-bottom:10px">
+      <input type="color" id="ccPicker" value="#ffffff" style="width:84px;height:84px;border:none;border-radius:14px;background:none;padding:0;cursor:pointer;flex:0 0 auto">
+      <div class="grow" style="display:flex; gap:8px">
+        <div class="field" style="flex:1;margin:0"><label>R</label><input type="number" id="ccR" min="0" max="255" value="255"></div>
+        <div class="field" style="flex:1;margin:0"><label>G</label><input type="number" id="ccG" min="0" max="255" value="255"></div>
+        <div class="field" style="flex:1;margin:0"><label>B</label><input type="number" id="ccB" min="0" max="255" value="255"></div>
+      </div>
+    </div>
+    <div class="field">
+      <label>Hex</label>
+      <input type="text" id="ccHex" maxlength="7" value="#ffffff" placeholder="#rrggbb">
+    </div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:.9rem">
+        <input type="checkbox" id="ccSave"> Add to custom colours
+      </label>
+      <input type="text" id="ccName" maxlength="40" placeholder="Name (e.g. Porch amber)" style="margin-top:6px; display:none">
+    </div>
+    <div class="actions">
+      <button class="btn" id="ccCancel">Cancel</button>
+      <button class="btn primary" id="ccApply">Apply</button>
+    </div>
+  </div>
+</div>
+
+<!-- manage custom colours -->
+<div class="modal-back" id="modalColors" style="display:none">
+  <div class="modal">
+    <h3>Custom colours</h3>
+    <div id="colorsList" class="picklist" style="gap:6px"></div>
+    <div class="actions">
+      <button class="btn" id="colorsClose">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- move bulb: group / order -->
+<div class="modal-back" id="modalMove" style="display:none">
+  <div class="modal" style="max-width:420px">
+    <h3 id="moveTitle">Move bulb</h3>
+    <div class="field">
+      <label>Group</label>
+      <div class="picklist movelist" id="moveGroups"></div>
+    </div>
+    <div class="field">
+      <label>Order</label>
+      <div class="row">
+        <button class="btn small" id="moveUp">↑ Move up</button>
+        <button class="btn small" id="moveDown">↓ Move down</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>New group</label>
+      <div class="row">
+        <input type="text" id="moveNewName" maxlength="30" placeholder="e.g. Basement" style="flex:1">
+        <button class="btn small" id="moveNewGroup">Create + move</button>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="moveClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- schedule editor -->
+<div class="modal-back" id="modalSched" style="display:none">
+  <div class="modal">
+    <h3 id="schedTitle">Add schedule</h3>
+    <div class="field">
+      <label>Name</label>
+      <input type="text" id="scName" maxlength="40" placeholder="e.g. Morning wake-up">
+    </div>
+    <div class="field">
+      <label>Days</label>
+      <div class="daypick" id="scDays"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn small" type="button" id="scDaysAll">Every day</button>
+        <button class="btn small" type="button" id="scDaysWeek">Weekdays</button>
+        <button class="btn small" type="button" id="scDaysEnd">Weekends</button>
+      </div>
+    </div>
+    <div class="field row2">
+      <div>
+        <label>When</label>
+        <select id="scTimeKind">
+          <option value="clock">Clock time</option>
+          <option value="sunrise">At sunrise</option>
+          <option value="sunset">At sunset</option>
+        </select>
+      </div>
+      <div id="scClockWrap">
+        <label>Time</label>
+        <input type="time" id="scTime" value="18:00">
+      </div>
+      <div id="scOffsetWrap" style="display:none">
+        <label>Offset (min)</label>
+        <input type="number" id="scOffset" value="0" min="-180" max="180" step="5">
+      </div>
+    </div>
+    <div class="field row2">
+      <div>
+        <label>Target</label>
+        <select id="scTarget"></select>
+      </div>
+      <div>
+        <label>Action</label>
+        <select id="scAction">
+          <option value="on">Turn on</option>
+          <option value="off">Turn off</option>
+          <option value="preset">Apply preset</option>
+        </select>
+      </div>
+    </div>
+    <div id="scOnOpts">
+      <div class="field">
+        <div class="slider-wrap">
+          <label>Brightness</label>
+          <input type="range" id="scBright" min="1" max="100" value="100">
+          <span class="val" id="scBrightVal">100%</span>
+        </div>
+      </div>
+      <div class="field row2">
+        <div>
+          <label>Colour mode</label>
+          <select id="scMode">
+            <option value="white">White (temperature)</option>
+            <option value="color">Colour</option>
+          </select>
+        </div>
+        <div id="scTempWrap">
+          <label>White temp (0 cool – 100 warm)</label>
+          <input type="range" id="scTemp" min="0" max="100" value="50" style="margin-top:8px">
+        </div>
+      </div>
+      <div class="field swatches" id="scSwatches"></div>
+    </div>
+    <div id="scPresetOpts" style="display:none">
+      <div class="field">
+        <label>Preset</label>
+        <select id="scPreset"></select>
+      </div>
+    </div>
+    <div class="field">
+      <label>Fade / ramp over minutes (0 = instant)</label>
+      <input type="number" id="scRamp" value="0" min="0" max="60">
+      <div class="muted" style="margin-top:4px">Turn on: fades brightness up from 1%. Turn off: fades down then switches off.</div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="schedCancel">Cancel</button>
+      <button class="btn primary" id="schedSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ===================== accidental-touch guard =====================
+// A finger that slid across the screen (scrolling, reaching) must not count as a tap.
+// Any touch gesture that travels >12px, or a click landing within 120ms of a scroll,
+// is swallowed before it reaches buttons/swatches.
+(function () {
+  let sx = 0, sy = 0, moved = false;
+  addEventListener('touchstart', e => {
+    if (e.touches.length === 1) { const t = e.touches[0]; sx = t.clientX; sy = t.clientY; moved = false; }
+  }, { passive: true, capture: true });
+  addEventListener('touchmove', e => {
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      if (Math.hypot(t.clientX - sx, t.clientY - sy) > 12) moved = true;
+    }
+  }, { passive: true, capture: true });
+  addEventListener('touchcancel', () => { moved = false; }, { passive: true, capture: true });
+  addEventListener('click', e => {
+    if (moved) { moved = false; e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  let lastScroll = 0;
+  addEventListener('scroll', () => { lastScroll = Date.now(); }, { passive: true, capture: true });
+  addEventListener('click', e => {
+    if (Date.now() - lastScroll < 120) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+})();
+
+// ===================== helpers =====================
+const $ = id => document.getElementById(id);
+let profiles = [];
+let state = {};          // name -> {on,brightness,temp,mode,rgb}
+let bulbMeta = {};       // name -> {address}
+let presets = [];
+let guestAccess = { allow_all: true, bulbs: [], groups: [] };
+let colors = [];
+let layout = { groups: [], ungrouped: [] };
+let expanded = new Map();      // bulb name -> group id whose box shows its expanded card
+let groupUi = {};              // gid -> {bright,temp} fallback when members differ
+let dragName = null;
+let schedules = [], resolved = {}, conflicts = [];
+let token = sessionStorage.getItem('lampyrid-token') || '';
+let activeProfile = null;    // profile object
+let selectedDay = (new Date().getDay() + 6) % 7;   // Mon=0
+let editingSched = null;
+let pinTarget = null, pinBuf = '', pinBusy = false;
+let pinMode = 'unlock', pinNew = '';
+
+const DAY_SHORT = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2400);
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+async function api(method, url, body, auth = false) {
+  const opt = { method, headers: {} };
+  if (body) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  if (auth && token) opt.headers['X-Lampyrid-Token'] = token;
+  const r = await fetch(url, opt);
+  if (r.status === 401) { throw Object.assign(new Error('locked'), {locked: true}); }
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { const j = await r.json(); msg = j.error || msg; } catch (e) {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+function fmtMin(m) {
+  m = ((m % 1440) + 1440) % 1440;
+  let h = Math.floor(m / 60), mm = m % 60;
+  const ap = h >= 12 ? 'PM' : 'AM';
+  h = h % 12; if (h === 0) h = 12;
+  return `${h}:${String(mm).padStart(2,'0')} ${ap}`;
+}
+function daysLabel(days) {
+  const d = [...days].sort((a,b)=>a-b).join(',');
+  if (d === '0,1,2,3,4,5,6') return 'Daily';
+  if (d === '0,1,2,3,4') return 'Weekdays';
+  if (d === '5,6') return 'Weekends';
+  return [...days].sort((a,b)=>a-b).map(i => DAY_SHORT[i]).join(', ');
+}
+function timeLabel(t) {
+  if (!t) return '';
+  if (t.kind === 'clock') return t.time;
+  const off = Number(t.offset || 0);
+  const base = t.kind === 'sunrise' ? 'Sunrise' : 'Sunset';
+  if (!off) return base;
+  return `${base} ${off > 0 ? '+' : '−'} ${Math.abs(off)}m`;
+}
+function actionLabel(a) {
+  if (!a) return '';
+  if (a.kind === 'off') return 'Turn off';
+  if (a.kind === 'preset') return `Preset “${a.name || '…'}”`;
+  if (a.kind === 'on') {
+    const mode = a.mode === 'color'
+      ? `rgb(${(a.rgb||[]).join(',')})` : `white ${a.temp}`;
+    return `On · ${a.brightness}% · ${mode}`;
+  }
+  return a.kind;
+}
+function targetLabel(t) {
+  if (t === 'all') return 'All bulbs';
+  if (typeof t === 'string' && t.startsWith('group:')) {
+    const g = layout.groups.find(x => x.id === t.slice(6));
+    return g ? 'Group: ' + g.name : 'Group';
+  }
+  return String(t).replace(/_/g,' ');
+}
+
+// ===================== state / refresh =====================
+function describe(st) {
+  const parts = [st.on ? 'On' : 'Off', st.brightness + '%'];
+  if (st.mode === 'color' && st.rgb) parts.push(`rgb(${st.rgb.join(',')})`);
+  else parts.push('white ' + st.temp);
+  return parts.join(' · ');
+}
+function setStatus(connected, err) {
+  $('dot').className = 'dot' + (err ? ' err' : connected ? ' on' : '');
+  $('statusText').textContent = err ? 'error' : connected ? 'connected' : 'idle';
+}
+function setProfileChip() {
+  if (!activeProfile) { $('profileName').textContent = 'select'; $('profileDot').style.background = '#555'; return; }
+  $('profileName').textContent = activeProfile.name;
+  $('profileDot').style.background = activeProfile.color || '#888';
+}
+
+async function refresh() {
+  try {
+    const j = await api('GET', '/api/state');
+    profiles = j.profiles;
+    guestAccess = j.guest_access || { allow_all: true, bulbs: [], groups: [] };
+    colors = j.colors || [];
+    layout = j.layout || { groups: [], ungrouped: [] };
+    bulbMeta = {}; state = {};
+    j.bulbs.forEach(b => { bulbMeta[b.name] = { address: b.address }; state[b.name] = b.state; });
+    renderBulbs();
+    renderGroups();
+    renderSwatchRows();
+    if (activeProfile && activeProfile.restricted) renderGuestView();
+    setStatus(j.connected, j.last_error);
+    if (token) {
+      try {
+        const [pr, sc] = await Promise.all([
+          api('GET', '/api/presets', null, true),
+          api('GET', '/api/schedules', null, false),
+        ]);
+        presets = pr.presets || [];
+        schedules = sc.schedules || []; resolved = sc.resolved || {}; conflicts = sc.conflicts || [];
+        renderPresets(); renderSchedules();
+      } catch (e) {
+        if (e.locked) { clearAuth(); }
+      }
+    }
+  } catch (e) { setStatus(false, true); }
+}
+
+// ===================== profiles / PIN =====================
+function clearAuth() {
+  token = ''; activeProfile = null;
+  sessionStorage.removeItem('lampyrid-token');
+  sessionStorage.removeItem('lampyrid-profile');
+  document.body.classList.remove('guest');
+  $('guestPanel').style.display = 'none';
+  setProfileChip();
+  openPicker();
+}
+function openPicker() {
+  const box = $('pickerList');
+  box.innerHTML = '';
+  profiles.forEach(p => {
+    const b = document.createElement('button');
+    b.className = 'pickbtn';
+    b.innerHTML = `<span class="pdot" style="background:${esc(p.color)}"></span>${esc(p.name)}<span class="lock">${p.requires_pin ? '🔒 PIN' : ''}</span>`;
+    b.onclick = () => chooseProfile(p);
+    box.appendChild(b);
+  });
+  $('changePinBtn').style.display = (activeProfile && !activeProfile.restricted && activeProfile.requires_pin) ? '' : 'none';
+  $('modalPicker').style.display = 'flex';
+}
+function chooseProfile(p) {
+  $('modalPicker').style.display = 'none';
+  if (p.requires_pin) { openPin(p); }
+  else { doUnlock(p, null); }
+}
+function openPin(p) {
+  pinMode = 'unlock'; pinTarget = p; pinBuf = ''; drawPin(); $('pinErr').textContent = '';
+  $('pinTitle').textContent = `Enter ${p.name}'s PIN`;
+  $('modalPin').style.display = 'flex';
+}
+function openChangePin() {
+  if (!activeProfile || activeProfile.restricted) return;
+  $('modalPicker').style.display = 'none';
+  pinMode = 'new'; pinNew = ''; pinBuf = ''; drawPin(); $('pinErr').textContent = '';
+  $('pinTitle').textContent = `New PIN for ${activeProfile.name}`;
+  $('modalPin').style.display = 'flex';
+}
+async function pinStep() {
+  if (pinMode === 'new') {
+    pinNew = pinBuf; pinBuf = ''; pinMode = 'confirm'; drawPin();
+    $('pinErr').textContent = ''; $('pinTitle').textContent = 'Confirm new PIN';
+    return;
+  }
+  if (pinMode === 'confirm') {
+    if (pinBuf !== pinNew) {
+      pinBuf = ''; pinNew = ''; pinMode = 'new'; drawPin();
+      $('pinErr').textContent = "PINs didn't match — start again";
+      $('pinTitle').textContent = `New PIN for ${activeProfile.name}`;
+      return;
+    }
+    try {
+      await api('POST', '/api/profile/pin', { new_pin: pinNew }, true);
+      $('modalPin').style.display = 'none'; pinMode = 'unlock';
+      toast('PIN changed');
+    } catch (e) {
+      if (e.locked) { $('modalPin').style.display = 'none'; clearAuth(); return; }
+      pinBuf = ''; drawPin(); $('pinErr').textContent = 'Failed: ' + e.message;
+    }
+  }
+}
+function drawPin() { $('pinDots').textContent = '●'.repeat(pinBuf.length) + '○'.repeat(Math.max(0, 4 - pinBuf.length)); }
+$('keypad').addEventListener('click', ev => {
+  const k = ev.target.closest('button')?.dataset.k; if (!k) return;
+  if (k === 'cancel') {
+    $('modalPin').style.display = 'none';
+    if (pinMode !== 'unlock') { pinMode = 'unlock'; pinBuf = ''; pinNew = ''; return; }
+    pinTarget = null; openPicker(); return;
+  }
+  if (k === 'del') { pinBuf = pinBuf.slice(0, -1); drawPin(); return; }
+  if (pinBuf.length >= 4) return;
+  pinBuf += k; drawPin();
+  if (pinBuf.length === 4) { if (pinMode === 'unlock') submitPin(); else pinStep(); }
+});
+$('changePinBtn').addEventListener('click', openChangePin);
+async function submitPin() {
+  const p = pinTarget; const pin = pinBuf;
+  $('pinErr').textContent = '';
+  try {
+    const j = await api('POST', '/api/unlock', { profile: p.id, pin });
+    $('modalPin').style.display = 'none';
+    await onUnlocked(j.token, j.profile);
+  } catch (e) {
+    pinBuf = ''; drawPin();
+    $('pinErr').textContent = 'Wrong PIN — try again';
+  }
+}
+async function doUnlock(p, pin) {
+  try {
+    const j = await api('POST', '/api/unlock', { profile: p.id, pin });
+    await onUnlocked(j.token, j.profile);
+  } catch (e) { toast('Unlock failed: ' + e.message); openPicker(); }
+}
+async function onUnlocked(tok, prof) {
+  token = tok; activeProfile = prof;
+  sessionStorage.setItem('lampyrid-token', token);
+  sessionStorage.setItem('lampyrid-profile', prof.id);
+  document.body.classList.toggle('guest', !!prof.restricted);
+  setProfileChip();
+  $('guestPanel').style.display = prof.restricted ? '' : 'none';
+  $('guestHeading').textContent = 'Lights';
+  await refresh();
+  if (prof.restricted) { renderGuestPresets(); renderGuestView(); }
+}
+$('profileChip').addEventListener('click', () => { openPicker(); });
+
+// ===================== presets =====================
+function renderPresets() {
+  const box = $('presetsList'); box.innerHTML = '';
+  $('presetsOwner').textContent = activeProfile ? `${activeProfile.name}’s presets` : '';
+  if (!presets.length) {
+    box.innerHTML = '<span class="muted">No presets yet — set the lights how you like them, then “Save current…”.</span>';
+    return;
+  }
+  presets.forEach(pr => {
+    const el = document.createElement('div'); el.className = 'preset';
+    const apply = document.createElement('button'); apply.className = 'apply';
+    apply.textContent = pr.name + (pr.guest_visible ? ' 👥' : '');
+    apply.title = Object.keys(pr.bulbs).map(n => n.replace(/_/g,' ') + ': ' + (pr.bulbs[n].on ? 'on' : 'off')).join(', ');
+    apply.onclick = () => applyPreset(pr.id);
+    el.appendChild(apply);
+    if (activeProfile && !activeProfile.restricted) {
+      const d = document.createElement('button'); d.className = 'del'; d.textContent = '✕';
+      d.title = 'Delete preset';
+      d.onclick = () => deletePreset(pr.id);
+      el.appendChild(d);
+    }
+    box.appendChild(el);
+  });
+}
+function renderGuestPresets() {
+  const box = $('guestPresets'); box.innerHTML = '';
+  if (!presets.length) { box.innerHTML = '<span class="muted">No guest presets yet.</span>'; return; }
+  presets.forEach(pr => {
+    const b = document.createElement('button'); b.className = 'gbtn'; b.textContent = pr.name;
+    b.onclick = () => applyPreset(pr.id);
+    box.appendChild(b);
+  });
+}
+function renderGuestView() {
+  const ga = guestAccess || { allow_all: true, bulbs: [], groups: [] };
+  $('guestAllRow').style.display = ga.allow_all ? '' : 'none';
+  const box = $('guestBulbsGrid'); box.innerHTML = '';
+  const allowed = new Set(ga.bulbs || []);
+  (ga.groups || []).forEach(gid => {
+    const g = layout.groups.find(x => x.id === gid); if (!g) return;
+    g.bulbs.forEach(b => allowed.add(b));
+    const anyOn = g.bulbs.some(n => state[n] && state[n].on);
+    const allOn = g.bulbs.length > 0 && g.bulbs.every(n => state[n] && state[n].on);
+    const gb = document.createElement('button');
+    gb.className = 'gbtn' + (allOn ? ' on' : '');
+    gb.textContent = g.name + ' — ' + (allOn ? 'On' : anyOn ? 'Mixed' : 'Off');
+    gb.onclick = () => cmd('group:' + gid, anyOn ? 'off' : 'on');
+    box.appendChild(gb);
+  });
+  allowed.forEach(n => {
+    const st = state[n]; if (!st) return;
+    const b = document.createElement('button');
+    b.className = 'gbtn' + (st.on ? ' on' : '');
+    b.textContent = targetLabel(n) + ' — ' + (st.on ? 'On' : 'Off');
+    b.onclick = () => cmd(n, st.on ? 'off' : 'on');
+    box.appendChild(b);
+  });
+}
+async function applyPreset(id) {
+  try {
+    const j = await api('POST', '/api/presets/apply', { id }, true);
+    if (j.state) Object.assign(state, j.state);
+    renderBulbs(); renderGroups(); toast('Preset applied');
+  } catch (e) { if (e.locked) clearAuth(); else toast('Failed: ' + e.message); }
+}
+async function deletePreset(id) {
+  if (!confirm('Delete this preset?')) return;
+  try { await api('POST', '/api/presets/delete', { id }, true); await refresh(); }
+  catch (e) { if (e.locked) clearAuth(); else toast('Failed: ' + e.message); }
+}
+function fillPresetBulbs(checked) {
+  const box = $('presetBulbs'); box.innerHTML = '';
+  const syncGroupBoxes = () => {
+    layout.groups.forEach(g => {
+      if (!g.bulbs.length) return;
+      const cb = box.querySelector(`input[data-group="${g.id}"]`); if (!cb) return;
+      const on = g.bulbs.filter(n => { const el = box.querySelector(`input[data-bulb][value="${n}"]`); return el && el.checked; }).length;
+      cb.checked = on === g.bulbs.length; cb.indeterminate = on > 0 && on < g.bulbs.length;
+    });
+  };
+  if (layout.groups.length) {
+    const head = document.createElement('div'); head.className = 'muted'; head.textContent = 'Groups — tick to select all its bulbs'; box.appendChild(head);
+    layout.groups.forEach(g => {
+      if (!g.bulbs.length) return;
+      const lab = document.createElement('label');
+      lab.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:.9rem;color:var(--text);padding:4px 0;font-weight:600';
+      lab.innerHTML = `<input type="checkbox" data-group="${esc(g.id)}" ${checked ? 'checked' : ''}> ${esc(g.name)} <span class="muted">(${g.bulbs.length})</span>`;
+      const cb = lab.querySelector('input');
+      cb.addEventListener('change', () => {
+        g.bulbs.forEach(n => { const el = box.querySelector(`input[data-bulb][value="${n}"]`); if (el) el.checked = cb.checked; });
+        syncGroupBoxes();
+      });
+      box.appendChild(lab);
+    });
+    const head2 = document.createElement('div'); head2.className = 'muted'; head2.style.marginTop = '8px'; head2.textContent = 'Individual bulbs'; box.appendChild(head2);
+  }
+  Object.keys(bulbMeta).forEach(n => {
+    const lab = document.createElement('label');
+    lab.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:.9rem;color:var(--text);padding:4px 0';
+    lab.innerHTML = `<input type="checkbox" data-bulb value="${esc(n)}" ${checked ? 'checked' : ''}> ${esc(targetLabel(n))}`;
+    box.appendChild(lab);
+  });
+  box.onchange = syncGroupBoxes;
+  syncGroupBoxes();
+}
+$('presetBulbsAll').addEventListener('click', () => fillPresetBulbs(true));
+$('presetBulbsNone').addEventListener('click', () => fillPresetBulbs(false));
+$('savePresetBtn').addEventListener('click', () => {
+  $('presetName').value = '';
+  fillPresetBulbs(true);
+  $('presetGuest').checked = false;
+  $('modalPreset').style.display = 'flex';
+});
+$('presetCancel').addEventListener('click', () => { $('modalPreset').style.display = 'none'; });
+$('presetSave').addEventListener('click', async () => {
+  const name = $('presetName').value.trim();
+  if (!name) { toast('Give the preset a name'); return; }
+  const bulbs = [...document.querySelectorAll('#presetBulbs input[data-bulb]:checked')].map(i => i.value);
+  if (!bulbs.length) { toast('Pick at least one bulb'); return; }
+  try {
+    await api('POST', '/api/presets/save', { name, bulbs, guest_visible: $('presetGuest').checked }, true);
+    $('modalPreset').style.display = 'none';
+    await refresh(); toast('Preset saved');
+  } catch (e) { if (e.locked) clearAuth(); else toast('Failed: ' + e.message); }
+});
+
+// ---- configure guest access ----
+$('guestCfgBtn').addEventListener('click', () => {
+  const ga = guestAccess || { allow_all: true, bulbs: [], groups: [] };
+  $('guestAllowAll').checked = !!ga.allow_all;
+  // groups first (ticking one ticks its member bulbs below)
+  const gbox = $('guestCfgGroups'); gbox.innerHTML = '';
+  if (!layout.groups.length) gbox.innerHTML = '<span class="muted">No groups yet.</span>';
+  layout.groups.forEach(g => {
+    const lab = document.createElement('label');
+    lab.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:.9rem;color:var(--text);padding:4px 0;font-weight:600';
+    const on = (ga.groups || []).includes(g.id);
+    lab.innerHTML = `<input type="checkbox" data-gvalue="${esc(g.id)}" ${on ? 'checked' : ''}> ${esc(g.name)} <span class="muted">(${g.bulbs.length})</span>`;
+    lab.querySelector('input').addEventListener('change', ev => {
+      g.bulbs.forEach(n => { const el = document.querySelector(`#guestCfgBulbs input[data-bvalue="${n}"]`); if (el) el.checked = ev.target.checked; });
+    });
+    gbox.appendChild(lab);
+  });
+  const box = $('guestCfgBulbs'); box.innerHTML = '';
+  Object.keys(bulbMeta).forEach(n => {
+    const lab = document.createElement('label');
+    lab.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:.9rem;color:var(--text);padding:4px 0';
+    const on = (ga.bulbs || []).includes(n);
+    lab.innerHTML = `<input type="checkbox" data-bvalue="${esc(n)}" ${on ? 'checked' : ''}> ${esc(targetLabel(n))}`;
+    box.appendChild(lab);
+  });
+  $('modalGuest').style.display = 'flex';
+});
+$('guestCfgCancel').addEventListener('click', () => { $('modalGuest').style.display = 'none'; });
+$('guestCfgSave').addEventListener('click', async () => {
+  const bulbs = [...document.querySelectorAll('#guestCfgBulbs input:checked')].map(i => i.dataset.bvalue);
+  const groups = [...document.querySelectorAll('#guestCfgGroups input:checked')].map(i => i.dataset.gvalue);
+  try {
+    await api('POST', '/api/guest_access', { allow_all: $('guestAllowAll').checked, bulbs, groups }, true);
+    $('modalGuest').style.display = 'none';
+    await refresh(); toast('Guest access saved');
+  } catch (e) { if (e.locked) clearAuth(); else toast('Failed: ' + e.message); }
+});
+
+// ===================== bulbs UI (same as before) =====================
+function buildBulbCard(name) {
+  const card = document.createElement('div');
+  card.className = 'bulb'; card.dataset.name = name;
+  card.innerHTML = `
+    <div class="top">
+      <div class="bhead" draggable="true" style="display:flex;align-items:center;gap:9px;min-width:0;cursor:grab">
+        <span class="cur" data-role="cur"></span>
+        <div><div class="name">${esc(name.replace(/_/g, ' '))}</div><div class="sub" data-role="sub"></div></div>
+      </div>
+      <button class="btn small" data-action="movemenu" title="Move / group…" style="padding:6px 10px">⋯</button>
+      <button class="btn toggle" data-action="toggle"></button>
+    </div>
+    <div class="block"><div class="slider-wrap">
+      <label>Brightness</label><input type="range" data-role="bright" min="0" max="100"><span class="val" data-role="bright-val"></span>
+    </div></div>
+    <div class="block"><div class="slider-wrap">
+      <label>White temp</label><input type="range" data-role="temp" min="0" max="100"><span class="val" data-role="temp-val"></span>
+    </div></div>
+    <div class="block swatches" data-role="swatches"></div>`;
+  attachLongPress(card.querySelector('.bhead'), () => {
+    const gb = card.closest('.group');
+    openMoveMenu(name, gb ? gb.dataset.gid : null);
+  });
+  return card;
+}
+function renderBulbs() {
+  const box = $('bulbs');
+  Object.keys(bulbMeta).forEach(n => {
+    if (!document.querySelector(`.bulb[data-name="${n}"]`)) box.appendChild(buildBulbCard(n));
+  });
+  document.querySelectorAll('#bulbs .bulb, #groups .bulb').forEach(card => {
+    const name = card.dataset.name; const st = state[name]; if (!st) return;
+    card.querySelector('[data-role=sub]').textContent = describe(st);
+    const cur = card.querySelector('[data-role=cur]');
+    if (cur) {
+      cur.style.background = curColor(st);
+      cur.style.opacity = st.on ? '1' : '.35';
+      cur.title = (st.mode === 'color' && st.rgb) ? `rgb(${st.rgb.join(',')})` : `white temp ${st.temp}`;
+    }
+    const tg = card.querySelector('[data-action=toggle]');
+    tg.textContent = st.on ? 'On' : 'Off'; tg.classList.toggle('on', !!st.on);
+    const b = card.querySelector('[data-role=bright]'); if (document.activeElement !== b) b.value = st.brightness;
+    card.querySelector('[data-role=bright-val]').textContent = st.brightness + '%';
+    const t = card.querySelector('[data-role=temp]'); if (document.activeElement !== t) t.value = st.temp;
+    card.querySelector('[data-role=temp-val]').textContent = st.temp;
+  });
+}
+
+// ===================== colour swatches / custom colours =====================
+const STD_SWATCHES = [
+  { cls: 'white', cmd: 'temp', val: 50, title: 'white' },
+  { cls: 'swwarm', cmd: 'temp', val: 90, title: 'warm' },
+  { cls: 'red', rgb: [255, 0, 0] }, { cls: 'orange', rgb: [255, 120, 0] },
+  { cls: 'yellow', rgb: [255, 210, 0] }, { cls: 'green', rgb: [0, 255, 0] },
+  { cls: 'blue', rgb: [0, 60, 255] }, { cls: 'purple', rgb: [160, 40, 255] },
+  { cls: 'pink', rgb: [255, 40, 120] },
+];
+function rgbCss(rgb) { return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`; }
+// approximate a colour for a white-temp value (0 cool daylight .. 50 neutral .. 100 warm)
+function whiteRgb(t) {
+  t = Math.max(0, Math.min(100, t));
+  const stops = [[0, [214, 232, 255]], [50, [255, 252, 245]], [100, [255, 176, 92]]];
+  const i = t <= 50 ? 0 : 1;
+  const [a, ca] = stops[i], [b, cb] = stops[i + 1];
+  const f = (t - a) / (b - a);
+  return ca.map((v, k) => Math.round(v + (cb[k] - v) * f));
+}
+function curColor(st) {
+  return (st.mode === 'color' && st.rgb) ? rgbCss(st.rgb) : rgbCss(whiteRgb(st.temp));
+}
+function swatchMatches(btn, st) {
+  if (!st) return false;
+  if (st.mode === 'color' && st.rgb) return btn.dataset.rgb === st.rgb.join(',');
+  if (st.mode === 'white' && btn.dataset.cmd === 'temp') return +btn.dataset.val === st.temp;
+  return false;
+}
+function commonOf(names) {
+  if (!names || !names.length) return null;
+  const first = state[names[0]]; if (!first) return null;
+  if (!names.every(n => state[n] && state[n].mode === first.mode)) return null;
+  if (first.mode === 'color')
+    return (first.rgb && names.every(n => state[n].rgb && state[n].rgb.join(',') === first.rgb.join(','))) ? first : null;
+  return names.every(n => state[n].temp === first.temp) ? first : null;
+}
+function commonState() { return commonOf(Object.keys(state)); }
+function markActiveSwatches() {
+  const all = commonState();
+  const allRow = $('allSwatches');
+  if (allRow) [...allRow.children].forEach(b => b.classList.toggle('active', swatchMatches(b, all)));
+  document.querySelectorAll('#bulbs .bulb, #groups .bulb').forEach(card => {
+    const st = state[card.dataset.name];
+    card.querySelectorAll('[data-role=swatches] .sw').forEach(b => b.classList.toggle('active', swatchMatches(b, st)));
+  });
+  document.querySelectorAll('#groups .group').forEach(gb => {
+    const g = layout.groups.find(x => x.id === gb.dataset.gid);
+    const st = g ? commonOf(g.bulbs) : null;
+    gb.querySelectorAll('[data-role=gswatches] .sw').forEach(b => b.classList.toggle('active', swatchMatches(b, st)));
+  });
+}
+
+// ===================== groups =====================
+// A bulb may belong to several groups; layout.groups[].bulbs holds membership,
+// layout.ungrouped holds bulbs that are in no group (display order = array order).
+function buildGroupBox(gid) {
+  const gb = document.createElement('div'); gb.className = 'group'; gb.dataset.gid = gid;
+  gb.innerHTML = `
+    <div class="group-head">
+      <div class="name" data-role="gname"></div>
+      <button class="btn small" data-act="gtoggle-all"></button>
+      <button class="btn small" data-act="grename" title="Rename group">✎</button>
+      <button class="btn danger small" data-act="gdelete" title="Delete group">✕</button>
+    </div>
+    <div class="row"><div class="swatches" data-role="gswatches"></div></div>
+    <div class="block"><div class="slider-wrap">
+      <label>Brightness</label><input type="range" data-role="gbright" min="0" max="100"><span class="val" data-role="gbright-val"></span>
+    </div></div>
+    <div class="block"><div class="slider-wrap">
+      <label>White temp</label><input type="range" data-role="gtemp" min="0" max="100"><span class="val" data-role="gtemp-val"></span>
+    </div></div>
+    <div data-role="grows"></div>`;
+  return gb;
+}
+function inAnyGroup(name) { return layout.groups.some(g => g.bulbs.includes(name)); }
+function placeCards() {
+  const box = $('bulbs');
+  layout.ungrouped.forEach(n => {
+    const c = box.querySelector(`.bulb[data-name="${n}"]`);
+    if (c) { box.appendChild(c); c.style.display = ''; }
+  });
+  Object.keys(bulbMeta).forEach(n => {
+    const c = box.querySelector(`.bulb[data-name="${n}"]`);
+    if (c && !layout.ungrouped.includes(n)) c.style.display = 'none';
+  });
+}
+function renderGroups() {
+  const box = $('groups');
+  const ids = layout.groups.map(g => g.id);
+  [...box.children].forEach(b => { if (!ids.includes(b.dataset.gid)) b.remove(); });
+  layout.groups.forEach(g => {
+    let gb = box.querySelector(`.group[data-gid="${g.id}"]`);
+    if (!gb) { gb = buildGroupBox(g.id); box.appendChild(gb); }
+    gb.querySelectorAll('.grow-expand .bulb').forEach(c => $('bulbs').appendChild(c));
+    gb.querySelector('[data-role=gname]').textContent = g.name;
+    const allOn = g.bulbs.length > 0 && g.bulbs.every(n => state[n] && state[n].on);
+    const anyOn = g.bulbs.some(n => state[n] && state[n].on);
+    const tg = gb.querySelector('[data-act=gtoggle-all]');
+    tg.textContent = allOn ? 'On' : (anyOn ? 'Mixed' : 'Off');
+    tg.classList.toggle('on', allOn);
+    const st = commonOf(g.bulbs);
+    const ui = groupUi[g.id] || {};
+    const bri = st ? st.brightness : (ui.bright != null ? ui.bright : 100);
+    const tmp = st ? (st.mode === 'white' ? st.temp : (ui.temp != null ? ui.temp : 50)) : (ui.temp != null ? ui.temp : 50);
+    const bEl = gb.querySelector('[data-role=gbright]'); if (document.activeElement !== bEl) bEl.value = bri;
+    gb.querySelector('[data-role=gbright-val]').textContent = bri + '%';
+    const tEl = gb.querySelector('[data-role=gtemp]'); if (document.activeElement !== tEl) tEl.value = tmp;
+    gb.querySelector('[data-role=gtemp-val]').textContent = tmp;
+    renderSwatchRow(gb.querySelector('[data-role=gswatches]'));
+    const rowsBox = gb.querySelector('[data-role=grows]');
+    rowsBox.innerHTML = '';
+    g.bulbs.forEach(n => {
+      const s = state[n] || {};
+      const isOpen = expanded.get(n) === g.id;
+      const row = document.createElement('div'); row.className = 'grow-row'; row.dataset.name = n;
+      row.innerHTML = `<span class="cur"></span><span class="grow-name">${esc(n.replace(/_/g, ' '))}</span>
+        <button class="btn small" data-act="gtoggle">${s.on ? 'On' : 'Off'}</button>
+        <span class="chev">${isOpen ? '▴' : '▾'}</span>`;
+      const cur = row.querySelector('.cur');
+      cur.style.background = curColor(s); cur.style.opacity = s.on ? '1' : '.35';
+      cur.title = (s.mode === 'color' && s.rgb) ? `rgb(${s.rgb.join(',')})` : `white temp ${s.temp}`;
+      rowsBox.appendChild(row);
+      if (isOpen) {
+        const exp = document.createElement('div'); exp.className = 'grow-expand';
+        rowsBox.appendChild(exp);
+        const card = document.querySelector(`#bulbs .bulb[data-name="${n}"]`);
+        if (card) { card.style.display = ''; exp.appendChild(card); }
+      }
+    });
+  });
+  $('groupsEmpty').style.display = layout.groups.length ? 'none' : '';
+  placeCards();
+  markActiveSwatches();
+}
+async function saveLayout() {
+  try {
+    const j = await api('POST', '/api/layout/save', { groups: layout.groups, ungrouped: layout.ungrouped }, true);
+    if (j.layout) layout = j.layout;
+    renderBulbs(); renderGroups(); renderSwatchRows();
+  } catch (e) {
+    if (e.locked) { clearAuth(); return; }
+    toast('Failed: ' + e.message); refresh();
+  }
+}
+function moveBulb(name, gid, beforeName) {
+  if (beforeName === name) return;
+  if (gid) {
+    const g = layout.groups.find(x => x.id === gid); if (!g) return;
+    const had = g.bulbs.includes(name);
+    if (had && !beforeName) return;              // already there, drop = no-op
+    g.bulbs = g.bulbs.filter(b => b !== name);
+    const i = beforeName ? g.bulbs.indexOf(beforeName) : -1;
+    if (i >= 0) g.bulbs.splice(i, 0, name); else g.bulbs.push(name);
+    layout.ungrouped = layout.ungrouped.filter(b => b !== name);
+    expanded.delete(name);
+  } else {
+    layout.groups.forEach(g => { g.bulbs = g.bulbs.filter(b => b !== name); });
+    expanded.delete(name);
+    layout.ungrouped = layout.ungrouped.filter(b => b !== name);
+    const i = beforeName ? layout.ungrouped.indexOf(beforeName) : -1;
+    if (i >= 0) layout.ungrouped.splice(i, 0, name); else layout.ungrouped.push(name);
+  }
+  return saveLayout();
+}
+function toggleMembership(name, gid) {
+  const g = layout.groups.find(x => x.id === gid); if (!g) return;
+  if (g.bulbs.includes(name)) {
+    g.bulbs = g.bulbs.filter(b => b !== name);
+    if (expanded.get(name) === gid) expanded.delete(name);
+  } else {
+    g.bulbs.push(name);
+    layout.ungrouped = layout.ungrouped.filter(b => b !== name);
+  }
+  return saveLayout();
+}
+function moveOrder(name, dir, gid) {
+  let list;
+  if (gid) { const g = layout.groups.find(x => x.id === gid); if (!g) return; list = g.bulbs; }
+  else list = layout.ungrouped;
+  const i = list.indexOf(name);
+  if (i < 0) { toast('Nothing to reorder here'); return; }
+  const j = i + dir;
+  if (j < 0 || j >= list.length) { toast(dir < 0 ? 'Already first' : 'Already last'); return; }
+  [list[i], list[j]] = [list[j], list[i]];
+  return saveLayout();
+}
+function renameGroup(gid) {
+  const g = layout.groups.find(x => x.id === gid); if (!g) return;
+  const name = (prompt('Group name:', g.name) || '').trim();
+  if (!name) return;
+  g.name = name.slice(0, 30); saveLayout();
+}
+function deleteGroup(gid) {
+  const g = layout.groups.find(x => x.id === gid); if (!g) return;
+  if (!confirm(`Delete group “${g.name}”? The bulbs stay; any that end up in no group move back to Ungrouped.`)) return;
+  layout.groups = layout.groups.filter(x => x.id !== gid);
+  Object.keys(state).forEach(n => { if (!inAnyGroup(n) && !layout.ungrouped.includes(n)) layout.ungrouped.push(n); });
+  expanded.forEach((v, k) => { if (v === gid) expanded.delete(k); });
+  saveLayout();
+}
+let moveTarget = null, moveCtxGid = null;
+function openMoveMenu(name, gid) {
+  moveTarget = name; moveCtxGid = gid || null;
+  const box = $('moveGroups'); box.innerHTML = '';
+  const mk = (label, cur, onclick) => {
+    const b = document.createElement('button');
+    b.className = 'pickbtn' + (cur ? ' cur' : ''); b.textContent = label;
+    b.onclick = onclick; box.appendChild(b);
+  };
+  mk('Ungrouped (remove from all groups)', !inAnyGroup(name), () => { $('modalMove').style.display = 'none'; moveBulb(name, null); });
+  layout.groups.forEach(g => {
+    const inG = g.bulbs.includes(name);
+    mk((inG ? '✓ ' : '○ ') + g.name, inG, async () => { await toggleMembership(name, g.id); openMoveMenu(name, gid); });
+  });
+  $('moveTitle').textContent = 'Move “' + name.replace(/_/g, ' ') + '”';
+  $('moveNewName').value = '';
+  $('modalMove').style.display = 'flex';
+}
+$('moveClose').addEventListener('click', () => $('modalMove').style.display = 'none');
+$('moveUp').addEventListener('click', () => { if (moveTarget) moveOrder(moveTarget, -1, moveCtxGid); });
+$('moveDown').addEventListener('click', () => { if (moveTarget) moveOrder(moveTarget, 1, moveCtxGid); });
+$('moveNewGroup').addEventListener('click', () => {
+  const name = $('moveNewName').value.trim(); if (!name || !moveTarget) return;
+  const gid = 'g' + Math.random().toString(16).slice(2, 8);
+  layout.groups.push({ id: gid, name: name.slice(0, 30), bulbs: [] });
+  const t = moveTarget;
+  $('modalMove').style.display = 'none';
+  moveBulb(t, gid);
+});
+$('newGroupBtn').addEventListener('click', () => {
+  const name = (prompt('New group name:') || '').trim();
+  if (!name) return;
+  layout.groups.push({ id: 'g' + Math.random().toString(16).slice(2, 8), name: name.slice(0, 30), bulbs: [] });
+  saveLayout();
+});
+$('groups').addEventListener('click', ev => {
+  const gb = ev.target.closest('.group'); if (!gb) return;
+  const gid = gb.dataset.gid;
+  const row = ev.target.closest('.grow-row');
+  const btn = ev.target.closest('button');
+  if (btn) {
+    const card = btn.closest('.bulb');       // expanded member card lives inside the group box
+    if (card) {
+      const n = card.dataset.name;
+      if (btn.dataset.action === 'toggle') return cmd(n, state[n] && state[n].on ? 'off' : 'on');
+      if (btn.dataset.action === 'movemenu') return openMoveMenu(n, gid);
+      if (btn.dataset.customBtn) return openColorModal('bulb', n);
+      if (btn.dataset.cmd === 'temp') return cmd(n, 'temp', +btn.dataset.val);
+      if (btn.dataset.rgb) { const [r, g, b] = btn.dataset.rgb.split(',').map(Number); return cmd(n, 'rgb', [r, g, b]); }
+      return;
+    }
+    if (btn.dataset.act === 'gtoggle') { const n = row.dataset.name; return cmd(n, state[n] && state[n].on ? 'off' : 'on'); }
+    if (btn.dataset.act === 'gtoggle-all') {
+      const g = layout.groups.find(x => x.id === gid); if (!g) return;
+      const allOn = g.bulbs.length && g.bulbs.every(n => state[n] && state[n].on);
+      return cmd('group:' + gid, allOn ? 'off' : 'on');
+    }
+    if (btn.dataset.act === 'grename') return renameGroup(gid);
+    if (btn.dataset.act === 'gdelete') return deleteGroup(gid);
+    if (btn.dataset.customBtn) return openColorModal('group', gid);
+    if (btn.dataset.cmd === 'temp') return cmd('group:' + gid, 'temp', +btn.dataset.val);
+    if (btn.dataset.rgb) { const [r, g, b] = btn.dataset.rgb.split(',').map(Number); return cmd('group:' + gid, 'rgb', [r, g, b]); }
+    return;
+  }
+  if (row) {
+    const n = row.dataset.name;
+    if (expanded.get(n) === gid) expanded.delete(n); else expanded.set(n, gid);
+    renderGroups();
+  }
+});
+$('groups').addEventListener('input', ev => {
+  const gb = ev.target.closest('.group'); if (!gb) return;
+  const card = ev.target.closest('.bulb');
+  if (card) {
+    if (ev.target.dataset.role === 'bright') card.querySelector('[data-role=bright-val]').textContent = ev.target.value + '%';
+    if (ev.target.dataset.role === 'temp') card.querySelector('[data-role=temp-val]').textContent = ev.target.value;
+    return;
+  }
+  if (ev.target.dataset.role === 'gbright') gb.querySelector('[data-role=gbright-val]').textContent = ev.target.value + '%';
+  if (ev.target.dataset.role === 'gtemp') gb.querySelector('[data-role=gtemp-val]').textContent = ev.target.value;
+});
+$('groups').addEventListener('change', ev => {
+  const gb = ev.target.closest('.group'); if (!gb) return;
+  const card = ev.target.closest('.bulb');
+  if (card) {
+    const n = card.dataset.name;
+    if (ev.target.dataset.role === 'bright') return cmd(n, 'bright', +ev.target.value);
+    if (ev.target.dataset.role === 'temp') return cmd(n, 'temp', +ev.target.value);
+    return;
+  }
+  const gid = gb.dataset.gid;
+  if (ev.target.dataset.role === 'gbright') { groupUi[gid] = Object.assign({}, groupUi[gid], { bright: +ev.target.value }); return cmd('group:' + gid, 'bright', +ev.target.value); }
+  if (ev.target.dataset.role === 'gtemp') { groupUi[gid] = Object.assign({}, groupUi[gid], { temp: +ev.target.value }); return cmd('group:' + gid, 'temp', +ev.target.value); }
+});
+
+// ---- desktop drag & drop: add to a group / reorder tiles ----
+document.addEventListener('dragstart', ev => {
+  const h = ev.target.closest ? ev.target.closest('.bhead') : null; if (!h) return;
+  const card = h.closest('.bulb'); if (!card) return;
+  dragName = card.dataset.name; card.classList.add('dragging');
+  try { ev.dataTransfer.setData('text/plain', dragName); ev.dataTransfer.effectAllowed = 'move'; } catch (e) {}
+});
+document.addEventListener('dragend', ev => {
+  const card = ev.target.closest ? ev.target.closest('.bulb') : null; if (card) card.classList.remove('dragging');
+  dragName = null;
+  document.querySelectorAll('.group.drop-hint').forEach(x => x.classList.remove('drop-hint'));
+});
+document.addEventListener('dragover', ev => {
+  if (!dragName) return;
+  const gb = ev.target.closest ? ev.target.closest('.group') : null;
+  const inBulbs = ev.target.closest ? ev.target.closest('#bulbs') : null;
+  if (!gb && !inBulbs) return;
+  ev.preventDefault();
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+  document.querySelectorAll('.group.drop-hint').forEach(x => x.classList.remove('drop-hint'));
+  if (gb) gb.classList.add('drop-hint');
+});
+document.addEventListener('drop', ev => {
+  if (!dragName) return;
+  ev.preventDefault();
+  const name = dragName; dragName = null;
+  document.querySelectorAll('.group.drop-hint').forEach(x => x.classList.remove('drop-hint'));
+  const gb = ev.target.closest ? ev.target.closest('.group') : null;
+  if (gb) {
+    const row = ev.target.closest('.grow-row');
+    moveBulb(name, gb.dataset.gid, row ? row.dataset.name : null);
+    toast('Added to group');
+  } else if (ev.target.closest && ev.target.closest('#bulbs')) {
+    const card = ev.target.closest('.bulb');
+    moveBulb(name, null, card ? card.dataset.name : null);
+    toast('Ungrouped');
+  }
+});
+function rgbHex(rgb) { return '#' + rgb.map(v => Math.max(0, Math.min(255, v | 0)).toString(16).padStart(2, '0')).join(''); }
+function hexRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+  if (!m) return null;
+  return [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)];
+}
+function attachLongPress(el, cb) {
+  let timer = null, fired = false;
+  const start = () => { fired = false; timer = setTimeout(() => { fired = true; cb(); }, 600); };
+  const end = () => { clearTimeout(timer); };
+  el.addEventListener('touchstart', start, { passive: true });
+  el.addEventListener('touchend', end);
+  el.addEventListener('touchcancel', end);
+  el.addEventListener('mousedown', start);
+  el.addEventListener('mouseup', end);
+  el.addEventListener('mouseleave', end);
+  el.addEventListener('click', ev => { if (fired) { fired = false; ev.stopImmediatePropagation(); ev.preventDefault(); } }, true);
+}
+function renderSwatchRow(row, opts) {
+  if (!row) return;
+  const withWhite = !opts || opts.white !== false;
+  row.innerHTML = '';
+  STD_SWATCHES.forEach(s => {
+    if (s.cmd && !withWhite) return;
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'sw ' + s.cls;
+    if (s.cmd) { b.dataset.cmd = s.cmd; b.dataset.val = s.val; b.title = s.title || ''; }
+    else { b.dataset.rgb = s.rgb.join(','); b.title = s.rgb.join(','); }
+    row.appendChild(b);
+  });
+  colors.forEach(c => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'sw';
+    b.style.background = rgbCss(c.rgb);
+    b.dataset.rgb = c.rgb.join(',');
+    b.dataset.customId = c.id;
+    b.title = c.name + ' (long-press to remove)';
+    attachLongPress(b, () => deleteColorConfirm(c));
+    row.appendChild(b);
+  });
+  const cbtn = document.createElement('button');
+  cbtn.type = 'button'; cbtn.className = 'sw custombtn'; cbtn.textContent = '+';
+  cbtn.title = 'Custom colour…'; cbtn.dataset.customBtn = '1';
+  row.appendChild(cbtn);
+}
+function renderSwatchRows() {
+  renderSwatchRow($('allSwatches'));
+  document.querySelectorAll('#bulbs .bulb, #groups .bulb').forEach(card => {
+    renderSwatchRow(card.querySelector('[data-role=swatches]'));
+  });
+  if ($('modalSched').style.display !== 'none') { renderSwatchRow($('scSwatches'), { white: false }); highlightScSwatch(); }
+  markActiveSwatches();
+}
+function highlightScSwatch() {
+  const row = $('scSwatches'); if (!row) return;
+  const want = (scRgb || []).join(',');
+  [...row.children].forEach(x => { x.style.outline = (x.dataset.rgb === want) ? '2px solid #fff' : 'none'; });
+}
+
+// ---- custom colour dialog ----
+let ccMode = 'all', ccBulb = null, ccRgb = [255, 255, 255];
+function ccSyncFromRgb(rgb) {
+  ccRgb = rgb.map(v => Math.max(0, Math.min(255, Math.round(v))));
+  $('ccR').value = ccRgb[0]; $('ccG').value = ccRgb[1]; $('ccB').value = ccRgb[2];
+  $('ccHex').value = rgbHex(ccRgb); $('ccPicker').value = rgbHex(ccRgb);
+}
+function ccReadInputs() {
+  const n = id => { const v = parseInt($(id).value, 10); return isNaN(v) ? 0 : Math.max(0, Math.min(255, v)); };
+  ccSyncFromRgb([n('ccR'), n('ccG'), n('ccB')]);
+}
+$('ccPicker').addEventListener('input', e => { const rgb = hexRgb(e.target.value); if (rgb) ccSyncFromRgb(rgb); });
+$('ccHex').addEventListener('change', e => { const rgb = hexRgb(e.target.value); if (rgb) ccSyncFromRgb(rgb); });
+['ccR', 'ccG', 'ccB'].forEach(id => $(id).addEventListener('input', ccReadInputs));
+$('ccSave').addEventListener('change', e => { $('ccName').style.display = e.target.checked ? '' : 'none'; });
+function openColorModal(mode, bulb) {
+  ccMode = mode; ccBulb = bulb || null;
+  let startRgb = [255, 255, 255];
+  if (mode === 'sched') startRgb = (scRgb || [255, 0, 0]).slice(0, 3);
+  else if (mode === 'bulb') { const st = state[bulb]; if (st && st.mode === 'color' && st.rgb) startRgb = st.rgb; }
+  else if (mode === 'group') { const g = layout.groups.find(x => x.id === bulb); const st = g ? commonOf(g.bulbs) : null; if (st && st.mode === 'color' && st.rgb) startRgb = st.rgb; }
+  else { const st = state[Object.keys(state)[0]]; if (st && st.mode === 'color' && st.rgb) startRgb = st.rgb; }
+  ccSyncFromRgb(startRgb);
+  $('ccSave').checked = false; $('ccName').value = ''; $('ccName').style.display = 'none';
+  $('modalColor').style.display = 'flex';
+}
+$('ccCancel').addEventListener('click', () => { $('modalColor').style.display = 'none'; });
+$('ccApply').addEventListener('click', async () => {
+  const rgb = ccRgb.slice();
+  if ($('ccSave').checked) {
+    const name = $('ccName').value.trim();
+    if (!name) { toast('Give the custom colour a name'); return; }
+    try {
+      const j = await api('POST', '/api/colors/save', { name, rgb }, true);
+      colors = j.colors || colors;
+      renderSwatchRows();
+    } catch (e) { if (e.locked) clearAuth(); else toast('Failed: ' + e.message); return; }
+  }
+  $('modalColor').style.display = 'none';
+  if (ccMode === 'sched') { scRgb = rgb; renderSwatchRow($('scSwatches'), { white: false }); highlightScSwatch(); toast('Colour set'); }
+  else if (ccMode === 'bulb') { await cmd(ccBulb, 'rgb', rgb); }
+  else if (ccMode === 'group') { await cmd('group:' + ccBulb, 'rgb', rgb); }
+  else { await cmd('all', 'rgb', rgb); }
+});
+
+// ---- manage custom colours ----
+function openColorsManager() {
+  const box = $('colorsList'); box.innerHTML = '';
+  if (!colors.length) box.innerHTML = '<span class="muted">No custom colours yet. Tap the rainbow “+” swatch next to any colour row to add one.</span>';
+  colors.forEach(c => {
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = `<span class="sw" style="background:${rgbCss(c.rgb)}; pointer-events:none"></span><span class="grow">${esc(c.name)}</span>`;
+    const b = document.createElement('button'); b.className = 'btn small danger'; b.textContent = '✕ Remove';
+    b.onclick = () => deleteColorConfirm(c, true);
+    row.appendChild(b); box.appendChild(row);
+  });
+  $('modalColors').style.display = 'flex';
+}
+$('manageColorsBtn').addEventListener('click', openColorsManager);
+$('colorsClose').addEventListener('click', () => { $('modalColors').style.display = 'none'; });
+async function deleteColorConfirm(c, fromManager) {
+  if (!confirm(`Remove custom colour “${c.name}”?`)) return;
+  try {
+    const j = await api('POST', '/api/colors/delete', { id: c.id }, true);
+    colors = j.colors || [];
+    renderSwatchRows();
+    if (fromManager) openColorsManager();
+    toast('Colour removed');
+  } catch (e) { if (e.locked) clearAuth(); else toast('Failed: ' + e.message); }
+}
+
+async function cmd(bulb, action, value) {
+  try {
+    const j = await api('POST', '/api/command', { bulb, action, value }, true);
+    Object.assign(state, j.state); renderBulbs(); renderGroups(); renderSwatchRows(); setStatus(true, j.last_error);
+    if (activeProfile && activeProfile.restricted) renderGuestView();
+  } catch (e) {
+    if (e.locked) { clearAuth(); return; }
+    toast('Failed: ' + e.message); refresh();
+  }
+}
+$('allPanel').addEventListener('click', ev => {
+  const btn = ev.target.closest('button'); if (!btn) return;
+  if (btn.dataset.action === 'all-on' || btn.dataset.action === 'all-off') {
+    btn.classList.add('flash'); setTimeout(() => btn.classList.remove('flash'), 380);
+    return cmd('all', btn.dataset.action === 'all-on' ? 'on' : 'off');
+  }
+  if (btn.dataset.customBtn) return openColorModal('all');
+  if (btn.dataset.cmd === 'temp') return cmd('all', 'temp', +btn.dataset.val);
+  if (btn.dataset.rgb) { const [r,g,b] = btn.dataset.rgb.split(',').map(Number); return cmd('all', 'rgb', [r,g,b]); }
+});
+$('all-bright').addEventListener('input', e => $('all-bright-val').textContent = e.target.value + '%');
+$('all-bright').addEventListener('change', e => cmd('all', 'bright', +e.target.value));
+$('all-temp').addEventListener('input', e => $('all-temp-val').textContent = e.target.value);
+$('all-temp').addEventListener('change', e => cmd('all', 'temp', +e.target.value));
+$('bulbs').addEventListener('click', ev => {
+  const card = ev.target.closest('.bulb'); if (!card) return;
+  const name = card.dataset.name; const btn = ev.target.closest('button'); if (!btn) return;
+  if (btn.dataset.action === 'toggle') return cmd(name, state[name] && state[name].on ? 'off' : 'on');
+  if (btn.dataset.action === 'movemenu') { const gb = card.closest('.group'); return openMoveMenu(name, gb ? gb.dataset.gid : null); }
+  if (btn.dataset.customBtn) return openColorModal('bulb', name);
+  if (btn.dataset.cmd === 'temp') return cmd(name, 'temp', +btn.dataset.val);
+  if (btn.dataset.rgb) { const [r,g,b] = btn.dataset.rgb.split(',').map(Number); return cmd(name, 'rgb', [r,g,b]); }
+});
+$('bulbs').addEventListener('input', ev => {
+  const card = ev.target.closest('.bulb'); if (!card) return;
+  if (ev.target.dataset.role === 'bright') card.querySelector('[data-role=bright-val]').textContent = ev.target.value + '%';
+  if (ev.target.dataset.role === 'temp') card.querySelector('[data-role=temp-val]').textContent = ev.target.value;
+});
+$('bulbs').addEventListener('change', ev => {
+  const card = ev.target.closest('.bulb'); if (!card) return;
+  const name = card.dataset.name;
+  if (ev.target.dataset.role === 'bright') return cmd(name, 'bright', +ev.target.value);
+  if (ev.target.dataset.role === 'temp') return cmd(name, 'temp', +ev.target.value);
+});
+$('guestAllOn').addEventListener('click', () => cmd('all', 'on'));
+$('guestAllOff').addEventListener('click', () => cmd('all', 'off'));
+
+// ===================== schedules =====================
+function renderDayTabs() {
+  const box = $('dayTabs'); box.innerHTML = '';
+  DAY_SHORT.forEach((d, i) => {
+    const b = document.createElement('button'); b.className = 'daybtn' + (i === selectedDay ? ' active' : ''); b.textContent = d;
+    b.onclick = () => { selectedDay = i; renderDayTabs(); renderTimeline(); };
+    box.appendChild(b);
+  });
+}
+function renderTimeline() {
+  const tl = $('timeline'); tl.innerHTML = '';
+  for (let h = 0; h <= 24; h += 6) {
+    const g = document.createElement('div'); g.className = 'hgrid'; g.style.left = (h / 24 * 100) + '%'; tl.appendChild(g);
+  }
+  const labels = $('tlLabels'); labels.innerHTML = '';
+  [[0,'12a'],[3,'3a'],[6,'6a'],[9,'9a'],[12,'12p'],[15,'3p'],[18,'6p'],[21,'9p'],[24,'12a']].forEach(([h, t]) => {
+    const s = document.createElement('span'); s.textContent = t; s.style.left = (h / 24 * 100) + '%'; labels.appendChild(s);
+  });
+  schedules.forEach(sc => {
+    if (!sc.enabled) return;
+    if (!sc.days.includes(selectedDay)) return;
+    const m = (resolved[sc.id] || [])[selectedDay];
+    if (m == null) return;
+    const dot = document.createElement('div'); dot.className = 'mk';
+    dot.style.left = (m / 1440 * 100) + '%'; dot.style.background = sc.owner_color || '#888';
+    dot.title = `${sc.name} — ${sc.owner_name} — ${fmtMin(m)} — ${actionLabel(sc.action)}`;
+    dot.onclick = () => openSchedEditor(sc);
+    tl.appendChild(dot);
+  });
+  // conflicts
+  const cl = $('conflictList'); cl.innerHTML = '';
+  conflicts.filter(c => c.day === selectedDay).forEach(c => {
+    const d = document.createElement('div'); d.className = 'conflict';
+    d.textContent = `⚠ ${DAY_SHORT[c.day]} — “${c.a.name}” (${c.a.owner ? '' : ''}) vs “${c.b.name}” at the same time` + (c.note ? ` — ${c.note}` : '');
+    cl.appendChild(d);
+  });
+}
+function renderSchedList() {
+  const box = $('schedList'); box.innerHTML = '';
+  if (!schedules.length) { box.innerHTML = '<span class="muted">No schedules yet — press “Add schedule”.</span>'; return; }
+  schedules.forEach(sc => {
+    const row = document.createElement('div'); row.className = 'srow' + (sc.enabled ? '' : ' off');
+    const tRes = (resolved[sc.id] || [])[selectedDay];
+    const tTxt = sc.time.kind === 'clock' ? fmtMin((() => { const [h,m] = sc.time.time.split(':').map(Number); return h*60+m; })())
+      : `${timeLabel(sc.time)}${tRes != null ? ' (' + fmtMin(tRes) + ')' : ''}`;
+    row.innerHTML = `
+      <span class="sdot" style="background:${esc(sc.owner_color)}" title="${esc(sc.owner_name)}"></span>
+      <div class="sgrow">
+        <div class="sname">${esc(sc.name)} <span class="muted" style="font-weight:400">· ${esc(sc.owner_name)}</span></div>
+        <div class="sinfo">${esc(daysLabel(sc.days))} · ${esc(tTxt)} · ${esc(targetLabel(sc.target))} · ${esc(actionLabel(sc.action))}${sc.ramp_minutes ? ' · fade ' + sc.ramp_minutes + 'm' : ''}</div>
+      </div>
+      <div class="sbtns">
+        <div class="sw-track ${sc.enabled ? 'on' : ''}" data-toggle="${esc(sc.id)}" title="Enable/disable"></div>
+        <button class="btn small" data-edit="${esc(sc.id)}">Edit</button>
+        <button class="btn small danger" data-del="${esc(sc.id)}">✕</button>
+      </div>`;
+    box.appendChild(row);
+  });
+  box.querySelectorAll('[data-toggle]').forEach(el => el.onclick = async () => {
+    const sc = schedules.find(s => s.id === el.dataset.toggle); if (!sc) return;
+    try { await api('POST', '/api/schedules/toggle', { id: sc.id, enabled: !sc.enabled }, true); await refresh(); }
+    catch (e) { if (e.locked) clearAuth(); else toast('Failed: ' + e.message); }
+  });
+  box.querySelectorAll('[data-edit]').forEach(el => el.onclick = () => {
+    const sc = schedules.find(s => s.id === el.dataset.edit); if (sc) openSchedEditor(sc);
+  });
+  box.querySelectorAll('[data-del]').forEach(el => el.onclick = async () => {
+    if (!confirm('Delete this schedule?')) return;
+    try { await api('POST', '/api/schedules/delete', { id: el.dataset.del }, true); await refresh(); }
+    catch (e) { if (e.locked) clearAuth(); else toast('Failed: ' + e.message); }
+  });
+}
+function renderSchedules() { renderDayTabs(); renderTimeline(); renderSchedList(); }
+
+// ---------- schedule editor ----------
+const scDays = new Set([0,1,2,3,4,5,6]);
+let scRgb = [255,0,0];
+function renderScDays() {
+  const box = $('scDays'); box.innerHTML = '';
+  DAY_SHORT.forEach((d, i) => {
+    const b = document.createElement('button'); b.type = 'button';
+    b.className = 'daybtn' + (scDays.has(i) ? ' on active' : '');
+    b.textContent = d;
+    b.onclick = () => { scDays.has(i) ? scDays.delete(i) : scDays.add(i); renderScDays(); };
+    box.appendChild(b);
+  });
+}
+$('scDaysAll').onclick = () => { [0,1,2,3,4,5,6].forEach(i => scDays.add(i)); renderScDays(); };
+$('scDaysWeek').onclick = () => { scDays.clear(); [0,1,2,3,4].forEach(i => scDays.add(i)); renderScDays(); };
+$('scDaysEnd').onclick = () => { scDays.clear(); [5,6].forEach(i => scDays.add(i)); renderScDays(); };
+function scTimeKindChanged() {
+  const k = $('scTimeKind').value;
+  $('scClockWrap').style.display = k === 'clock' ? '' : 'none';
+  $('scOffsetWrap').style.display = k === 'clock' ? 'none' : '';
+}
+$('scTimeKind').addEventListener('change', scTimeKindChanged);
+function scActionChanged() {
+  const a = $('scAction').value;
+  $('scOnOpts').style.display = a === 'on' ? '' : 'none';
+  $('scPresetOpts').style.display = a === 'preset' ? '' : 'none';
+}
+$('scAction').addEventListener('change', scActionChanged);
+function scModeChanged() {
+  $('scTempWrap').style.display = $('scMode').value === 'white' ? '' : 'none';
+  $('scSwatches').style.display = $('scMode').value === 'color' ? '' : 'none';
+}
+$('scMode').addEventListener('change', scModeChanged);
+$('scSwatches').addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b) return;
+  if (b.dataset.customBtn) return openColorModal('sched');
+  if (b.dataset.rgb) { scRgb = b.dataset.rgb.split(',').map(Number); highlightScSwatch(); }
+});
+$('scBright').addEventListener('input', ev => $('scBrightVal').textContent = ev.target.value + '%');
+
+function openSchedEditor(sc) {
+  editingSched = sc || null;
+  $('schedTitle').textContent = sc ? 'Edit schedule' : 'Add schedule';
+  $('scName').value = sc ? sc.name : '';
+  scDays.clear(); (sc ? sc.days : [0,1,2,3,4,5,6]).forEach(d => scDays.add(d));
+  renderScDays();
+  if (sc) {
+    $('scTimeKind').value = sc.time.kind;
+    if (sc.time.kind === 'clock') $('scTime').value = sc.time.time;
+    else $('scOffset').value = sc.time.offset || 0;
+  } else {
+    $('scTimeKind').value = 'clock'; $('scTime').value = '18:00'; $('scOffset').value = 0;
+  }
+  scTimeKindChanged();
+  // targets
+  const tgt = $('scTarget'); tgt.innerHTML = '<option value="all">All bulbs</option>';
+  layout.groups.forEach(g => {
+    if (g.bulbs.length) tgt.innerHTML += `<option value="group:${esc(g.id)}">Group: ${esc(g.name)} (${g.bulbs.length})</option>`;
+  });
+  Object.keys(bulbMeta).forEach(n => { tgt.innerHTML += `<option value="${esc(n)}">${esc(targetLabel(n))}</option>`; });
+  tgt.value = sc ? sc.target : 'all';
+  const act = sc ? sc.action : { kind: 'on', brightness: 100, mode: 'white', temp: 50 };
+  $('scAction').value = act.kind;
+  if (act.kind === 'on') {
+    $('scBright').value = act.brightness; $('scBrightVal').textContent = act.brightness + '%';
+    $('scMode').value = act.mode || 'white'; $('scTemp').value = act.temp != null ? act.temp : 50;
+    scRgb = act.rgb || [255,0,0];
+  } else {
+    $('scBright').value = 100; $('scBrightVal').textContent = '100%';
+    $('scMode').value = 'white'; $('scTemp').value = 50; scRgb = [255,0,0];
+  }
+  renderSwatchRow($('scSwatches'), { white: false });
+  highlightScSwatch();
+  scModeChanged(); scActionChanged();
+  // presets
+  const ps = $('scPreset'); ps.innerHTML = '';
+  presets.forEach(pr => { ps.innerHTML += `<option value="${esc(pr.id)}">${esc(pr.name)}</option>`; });
+  if (act.kind === 'preset' && act.preset_id) ps.value = act.preset_id;
+  $('scRamp').value = sc ? (sc.ramp_minutes || 0) : 0;
+  $('modalSched').style.display = 'flex';
+}
+$('addSchedBtn').addEventListener('click', () => openSchedEditor(null));
+$('schedCancel').addEventListener('click', () => { $('modalSched').style.display = 'none'; });
+$('schedSave').addEventListener('click', async () => {
+  const kind = $('scAction').value;
+  const time = $('scTimeKind').value === 'clock'
+    ? { kind: 'clock', time: $('scTime').value || '18:00' }
+    : { kind: $('scTimeKind').value, offset: parseInt($('scOffset').value || '0', 10) };
+  const payload = {
+    name: $('scName').value.trim(),
+    days: [...scDays].sort((a,b)=>a-b),
+    time, target: $('scTarget').value,
+    action: kind === 'on'
+      ? { kind: 'on', brightness: +$('scBright').value, mode: $('scMode').value, temp: +$('scTemp').value, rgb: scRgb }
+      : kind === 'preset' ? { kind: 'preset', preset_id: $('scPreset').value } : { kind: 'off' },
+    ramp_minutes: parseInt($('scRamp').value || '0', 10),
+  };
+  if (editingSched) payload.id = editingSched.id;
+  try {
+    await api('POST', '/api/schedules/save', payload, true);
+    $('modalSched').style.display = 'none';
+    await refresh(); toast('Schedule saved');
+  } catch (e) { if (e.locked) clearAuth(); else toast('Failed: ' + e.message); }
+});
+
+// ===================== boot =====================
+async function boot() {
+  await refresh();
+  const sid = sessionStorage.getItem('lampyrid-profile');
+  if (token && sid && profiles.find(p => p.id === sid)) {
+    activeProfile = profiles.find(p => p.id === sid);
+    document.body.classList.toggle('guest', !!activeProfile.restricted);
+    setProfileChip();
+    $('guestPanel').style.display = activeProfile.restricted ? '' : 'none';
+    try { const pr = await api('GET', '/api/presets', null, true); presets = pr.presets || []; renderPresets(); if (activeProfile.restricted) { renderGuestPresets(); renderGuestView(); } }
+    catch (e) { if (e.locked) clearAuth(); }
+    await refresh();
+  } else {
+    clearAuth();
+  }
+  setInterval(() => { if (!document.hidden) refresh(); }, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+}
+boot();
+</script>
+</body>
+</html>

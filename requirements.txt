@@ -1,0 +1,4 @@
+aiohttp>=3.9
+bleak>=3.0
+astral>=3.2
+cync-lan>=0.17.1

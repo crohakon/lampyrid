@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# local configuration / runtime data - never commit
+*.local.json
+.env
+*.log

@@ -1,0 +1,1094 @@
+#!/usr/bin/env python
+"""Lampyrid - local-network web app for GE Cync (Telink mesh) bulbs, over BLE.
+
+Serves the phone-friendly control page + JSON API (default port 8765).
+Features: multi-bulb control, profiles with PINs + presets (per-bulb and
+whole-house scenes), groups, custom colours, shared schedules (clock or
+sunrise/sunset, optional brightness ramps, conflicts, 5-min catch-up).
+
+Data lives in ~/.config/lampyrid/ (override with LAMPYRID_CONFIG_DIR).
+Run: python web/server.py
+"""
+import asyncio
+import hashlib
+import ipaddress
+import json
+import logging
+import os
+import secrets
+import time
+from datetime import date, datetime, time as dtime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from aiohttp import web
+from bleak import BleakScanner, BleakClient
+
+from cync_lan.ble_mesh import BleMeshSession
+
+from astral import LocationInfo
+from astral.sun import sun as astral_sun
+
+CONF_DIR = Path(os.environ.get("LAMPYRID_CONFIG_DIR") or (Path.home() / ".config" / "lampyrid"))
+CFG = CONF_DIR / "bulbs.json"
+PROFILES_FILE = CONF_DIR / "profiles.json"
+SCHEDULES_FILE = CONF_DIR / "schedules.json"
+COLORS_FILE = CONF_DIR / "colors.json"
+STATE_FILE = CONF_DIR / "state.json"
+GROUPS_FILE = CONF_DIR / "groups.json"
+STATIC = Path(__file__).resolve().parent / "static"
+DEFAULT_PORT = 8765
+# When bulbs.json has no "web": {"allow_net": ...}, only private/loopback ranges
+# may reach the app.
+DEFAULT_ALLOW_NET = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
+                     "::1/128", "fc00::/7")
+GRACE_SECONDS = 300          # schedule catch-up window
+SCHEDULE_TICK = 5.0          # scheduler loop interval
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+log = logging.getLogger("lampyrid")
+
+
+# --------------------------------------------------------------------------
+# helpers
+# --------------------------------------------------------------------------
+def _hash_pin(pin: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), 100_000).hex()
+
+
+def _read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return default
+
+
+def _write_json(path: Path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.chmod(0o600)
+    tmp.replace(path)
+
+
+def _system_tz():
+    """This machine's timezone (from /etc/localtime), falling back to UTC."""
+    try:
+        target = str(Path("/etc/localtime").resolve())
+        if "zoneinfo/" in target:
+            return ZoneInfo(target.split("zoneinfo/", 1)[1])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return datetime.now().astimezone().tzinfo
+    except Exception:  # noqa: BLE001
+        return ZoneInfo("UTC")
+
+
+def _parse_minutes(hhmm: str) -> int:
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+class Controller:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        web = cfg.get("web") or {}
+        self.port = int(web.get("port", DEFAULT_PORT))
+        allow = web.get("allow_net") or DEFAULT_ALLOW_NET
+        if isinstance(allow, str):
+            allow = [allow]
+        self.allow_nets = [ipaddress.ip_network(a, strict=False) for a in allow]
+        loc = cfg.get("location") or {}
+        if loc.get("timezone") and loc.get("latitude") is not None and loc.get("longitude") is not None:
+            self.tz = ZoneInfo(loc["timezone"])
+            self.loc = LocationInfo(loc.get("name", ""), loc.get("region", ""), loc["timezone"],
+                                    float(loc["latitude"]), float(loc["longitude"]))
+        else:
+            self.tz = _system_tz()
+            self.loc = None
+        self.bulbs = cfg.get("bulbs", {})
+        self.addresses = cfg.get("mesh_addresses", {})
+        self.primary = cfg.get("ble_address") or next(iter(self.bulbs.values()), None)
+        self.state = {n: {"on": True, "brightness": 100, "temp": 50, "mode": "white", "rgb": None}
+                      for n in self.bulbs}
+        self._load_state()
+        self.last_error = None
+        self._client = None
+        self._session = None
+        self._lock = asyncio.Lock()
+        self._cfg_mtime = self._mtime(CFG)
+        self.tokens = {}          # token -> profile id
+        self.ramps = {}           # target name ("all" or bulb) -> asyncio.Task
+        self.fired = set()        # (schedule id, date iso)
+
+    # ---- last-known state persistence ---------------------------------
+    def _load_state(self):
+        saved = _read_json(STATE_FILE, {})
+        if not isinstance(saved, dict):
+            return
+        for n, st in self.state.items():
+            s = saved.get(n)
+            if not isinstance(s, dict):
+                continue
+            try:
+                st["on"] = bool(s.get("on", st["on"]))
+                st["brightness"] = max(0, min(100, int(s.get("brightness", st["brightness"]))))
+                st["temp"] = max(0, min(100, int(s.get("temp", st["temp"]))))
+                if s.get("mode") in ("white", "color"):
+                    st["mode"] = s["mode"]
+                rgb = s.get("rgb")
+                if isinstance(rgb, list) and len(rgb) == 3:
+                    st["rgb"] = [max(0, min(255, int(x))) for x in rgb]
+                elif st["mode"] == "white":
+                    st["rgb"] = None
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _save_state(self):
+        try:
+            _write_json(STATE_FILE, self.state)
+        except Exception as e:  # noqa: BLE001
+            log.warning("state save failed: %s", e)
+
+    # ---- config hot reload -------------------------------------------
+    @staticmethod
+    def _mtime(path: Path):
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def reload_if_changed(self):
+        m = self._mtime(CFG)
+        if m is None or m == self._cfg_mtime:
+            return
+        try:
+            cfg = json.loads(CFG.read_text())
+        except Exception:
+            return
+        bulbs = cfg.get("bulbs", {})
+        addrs = cfg.get("mesh_addresses", {})
+        new_state = {n: self.state.get(
+            n, {"on": True, "brightness": 100, "temp": 50, "mode": "white", "rgb": None})
+            for n in bulbs}
+        new_primary = cfg.get("ble_address") or next(iter(bulbs.values()), None)
+        if new_primary != self.primary:
+            self._client = None
+            self._session = None
+        self.cfg, self.bulbs, self.addresses, self.state, self.primary = (
+            cfg, bulbs, addrs, new_state, new_primary)
+        self._cfg_mtime = m
+
+    # ---- profiles -----------------------------------------------------
+    @property
+    def doc(self):
+        return _read_json(PROFILES_FILE, {"profiles": [],
+                                          "guest_access": {"allow_all": True, "bulbs": [], "groups": []}})
+
+    @property
+    def profiles(self):
+        return self.doc.get("profiles", [])
+
+    def profile(self, pid):
+        for p in self.profiles:
+            if p["id"] == pid:
+                return p
+        return None
+
+    def save_profiles(self, data_profiles):
+        doc = self.doc
+        doc["profiles"] = data_profiles
+        _write_json(PROFILES_FILE, doc)
+
+    def guest_access(self):
+        ga = self.doc.get("guest_access") or {}
+        valid_gids = [g["id"] for g in self.layout()["groups"]]
+        return {"allow_all": bool(ga.get("allow_all", True)),
+                "bulbs": [b for b in ga.get("bulbs", []) if b in self.bulbs],
+                "groups": [g for g in (ga.get("groups") or []) if g in valid_gids]}
+
+    def guest_allowed_bulbs(self, ga=None):
+        """Bulbs a guest may control: explicit bulbs + members of allowed groups."""
+        ga = ga or self.guest_access()
+        out = list(ga["bulbs"])
+        for gid in ga.get("groups", []):
+            g = self.group_by_id(gid)
+            if g:
+                for b in g["bulbs"]:
+                    if b not in out:
+                        out.append(b)
+        return out
+
+    def save_guest_access(self, allow_all, bulbs, groups=None):
+        doc = self.doc
+        valid_gids = [g["id"] for g in self.layout()["groups"]]
+        doc["guest_access"] = {"allow_all": bool(allow_all),
+                               "bulbs": [b for b in bulbs if b in self.bulbs],
+                               "groups": [g for g in (groups or []) if g in valid_gids]}
+        _write_json(PROFILES_FILE, doc)
+
+    # ---- custom colour palette (shared) -------------------------------
+    def colors(self):
+        items = _read_json(COLORS_FILE, [])
+        out = []
+        for c in items if isinstance(items, list) else []:
+            if isinstance(c, dict) and isinstance(c.get("rgb"), list) and len(c["rgb"]) == 3:
+                out.append({"id": str(c.get("id", "")), "name": str(c.get("name", "")),
+                            "rgb": [max(0, min(255, int(x))) for x in c["rgb"]]})
+        return out
+
+    def save_colors(self, items):
+        _write_json(COLORS_FILE, items)
+
+    # ---- layout: groups + bulb order (shared; a bulb may be in several groups)
+    def layout(self):
+        doc = _read_json(GROUPS_FILE, {})
+        groups, in_any = [], set()
+        raw = doc.get("groups") if isinstance(doc, dict) else None
+        for g in raw or []:
+            if not isinstance(g, dict):
+                continue
+            gid = str(g.get("id") or "") or secrets.token_hex(3)
+            name = (str(g.get("name") or "").strip()[:30]) or "Group"
+            bulbs = []
+            for b in g.get("bulbs") or []:
+                if b in self.bulbs and b not in bulbs:
+                    bulbs.append(b)
+            in_any.update(bulbs)
+            groups.append({"id": gid, "name": name, "bulbs": bulbs})
+        ungrouped = []
+        raw_u = doc.get("ungrouped") if isinstance(doc, dict) else None
+        for b in raw_u or []:
+            if b in self.bulbs and b not in in_any and b not in ungrouped:
+                ungrouped.append(b)
+        for b in self.bulbs:           # new / orphan bulbs default to ungrouped
+            if b not in in_any and b not in ungrouped:
+                ungrouped.append(b)
+        return {"groups": groups, "ungrouped": ungrouped}
+
+    def save_layout(self, groups, ungrouped):
+        out_g, in_any = [], set()
+        for g in groups if isinstance(groups, list) else []:
+            if not isinstance(g, dict):
+                continue
+            gid = str(g.get("id") or "") or secrets.token_hex(3)
+            name = (str(g.get("name") or "").strip()[:30]) or "Group"
+            bulbs = []
+            for b in (g.get("bulbs") if isinstance(g.get("bulbs"), list) else []):
+                if b in self.bulbs and b not in bulbs:
+                    bulbs.append(b)
+            in_any.update(bulbs)
+            out_g.append({"id": gid, "name": name, "bulbs": bulbs})
+        out_u = []
+        for b in (ungrouped if isinstance(ungrouped, list) else []):
+            if b in self.bulbs and b not in in_any and b not in out_u:
+                out_u.append(b)
+        for b in self.bulbs:
+            if b not in in_any and b not in out_u:
+                out_u.append(b)
+        doc = {"groups": out_g, "ungrouped": out_u}
+        _write_json(GROUPS_FILE, doc)
+        return doc
+
+    def group_by_id(self, gid):
+        for g in self.layout()["groups"]:
+            if g["id"] == gid:
+                return g
+        return None
+
+    def unlock(self, profile_id, pin=None):
+        p = self.profile(profile_id)
+        if not p:
+            return None
+        if p.get("pin_hash"):
+            if not pin or _hash_pin(pin, p["pin_salt"]) != p["pin_hash"]:
+                return None
+        tok = secrets.token_urlsafe(16)
+        self.tokens[tok] = profile_id
+        return tok
+
+    def token_profile(self, request):
+        tok = request.headers.get("X-Lampyrid-Token", "")
+        pid = self.tokens.get(tok)
+        if not pid:
+            return None
+        return self.profile(pid)
+
+    # ---- BLE plumbing -------------------------------------------------
+    async def _connect(self):
+        addr = self.primary.upper()
+        found = asyncio.Event()
+        box = {}
+
+        def cb(dev, adv):
+            if dev.address.upper() == addr and "dev" not in box:
+                box["dev"] = dev
+                found.set()
+
+        scanner = BleakScanner(detection_callback=cb)
+        await scanner.start()
+        try:
+            await asyncio.wait_for(found.wait(), 25)
+            # BlueZ 5.82 on the laptop sometimes answers the first Connect with
+            # InProgress (or times out) while the scan is active - retry.
+            last = None
+            for attempt in range(5):
+                try:
+                    client = BleakClient(box["dev"], timeout=25)
+                    await client.connect()
+                    break
+                except Exception as e:
+                    last = e
+                    await asyncio.sleep(1.5)
+            else:
+                raise last
+        finally:
+            await scanner.stop()
+        session = BleMeshSession(client, addr, self.cfg["mesh_name"], self.cfg["mesh_password"])
+        if not await session.authenticate():
+            await client.disconnect()
+            raise RuntimeError("mesh auth failed")
+        self._client, self._session = client, session
+
+    async def _drop(self):
+        c, self._client, self._session = self._client, None, None
+        if c is not None:
+            try:
+                await c.disconnect()
+            except Exception:
+                pass
+
+    async def _session_ready(self):
+        if self._client is not None and self._client.is_connected and self._session is not None:
+            return self._session
+        await self._drop()
+        await self._connect()
+        return self._session
+
+    async def connected(self) -> bool:
+        return bool(self._client is not None and self._client.is_connected and self._session is not None)
+
+    def _target(self, bulb: str) -> int:
+        return 0xFFFF if bulb == "all" else int(self.addresses.get(bulb, 0))
+
+    async def _send(self, bulb, action, value):
+        """Low-level: send one command (lock, connect, retry) and track state."""
+        if bulb != "all" and bulb not in self.bulbs:
+            raise ValueError(f"unknown bulb {bulb!r}")
+        if action not in ("on", "off", "bright", "temp", "rgb"):
+            raise ValueError(f"unknown action {action!r}")
+        target = self._target(bulb)
+
+        def apply_states():
+            names = list(self.bulbs) if bulb == "all" else [bulb]
+            for n in names:
+                st = self.state[n]
+                if action == "on":
+                    st["on"] = True
+                elif action == "off":
+                    st["on"] = False
+                elif action == "bright":
+                    st["brightness"] = int(value)
+                    st["on"] = int(value) > 0
+                elif action == "temp":
+                    st["temp"] = int(value)
+                    st["mode"] = "white"
+                    st["on"] = True
+                elif action == "rgb":
+                    st["rgb"] = [int(x) for x in value]
+                    st["mode"] = "color"
+                    st["on"] = True
+
+        async with self._lock:
+            last = None
+            for attempt in range(2):
+                try:
+                    s = await self._session_ready()
+                    if action == "on":
+                        await s.set_power(target, True)
+                    elif action == "off":
+                        await s.set_power(target, False)
+                    elif action == "bright":
+                        await s.set_brightness(target, int(value))
+                    elif action == "temp":
+                        await s.set_colour_temp(target, int(value))
+                    elif action == "rgb":
+                        await s.set_rgb(target, int(value[0]), int(value[1]), int(value[2]))
+                    await asyncio.sleep(0.25)
+                    apply_states()
+                    self._save_state()
+                    self.last_error = None
+                    return
+                except Exception as e:
+                    last = e
+                    await self._drop()
+                    await asyncio.sleep(1.0)
+            self.last_error = f"{type(last).__name__}: {last}"
+            raise RuntimeError(self.last_error)
+
+    # ---- ramps ---------------------------------------------------------
+    def cancel_ramps(self, bulb: str = "all"):
+        if bulb == "all":
+            keys = list(self.ramps)
+        else:
+            keys = [k for k in self.ramps if k in (bulb, "all")]
+        for k in keys:
+            t = self.ramps.pop(k, None)
+            if t:
+                t.cancel()
+
+    def start_ramp(self, bulb: str, start: int, end: int, minutes: float, then_off: bool = False):
+        self.cancel_ramps(bulb)
+        task = asyncio.get_running_loop().create_task(
+            self._ramp(bulb, start, end, minutes, then_off))
+        self.ramps[bulb] = task
+
+    async def _ramp(self, bulb, start, end, minutes, then_off):
+        try:
+            minutes = max(0.1, float(minutes))
+            steps = max(2, min(120, int(round(minutes * 2))))
+            interval = minutes * 60.0 / steps
+            for i in range(1, steps + 1):
+                await asyncio.sleep(interval)
+                val = int(round(start + (end - start) * i / steps))
+                await self._send(bulb, "bright", max(1, val) if end > 0 else val)
+            if then_off:
+                await self._send(bulb, "off", None)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:  # noqa: BLE001
+            log.warning("ramp %s failed: %s", bulb, e)
+        finally:
+            if self.ramps.get(bulb) is asyncio.current_task():
+                self.ramps.pop(bulb, None)
+
+    # ---- UI command entry (manual cancels ramps) ----------------------
+    async def command(self, bulb: str, action: str, value=None):
+        if isinstance(bulb, str) and bulb.startswith("group:"):
+            g = self.group_by_id(bulb[6:])
+            if not g or not g["bulbs"]:
+                raise ValueError("unknown group")
+            for name in g["bulbs"]:
+                self.cancel_ramps(name)
+                await self._send(name, action, value)
+            return
+        self.cancel_ramps(bulb)
+        await self._send(bulb, action, value)
+
+    # ---- preset application -------------------------------------------
+    async def apply_bulb_states(self, bulb_states: dict, ramp: float = 0):
+        for name, st in bulb_states.items():
+            if name not in self.bulbs:
+                continue
+            if not st.get("on", True):
+                await self._send(name, "off", None)
+                continue
+            if st.get("mode") == "color" and st.get("rgb"):
+                await self._send(name, "rgb", st["rgb"])
+            else:
+                await self._send(name, "temp", st.get("temp", 50))
+            bri = int(st.get("brightness", 100))
+            if ramp and ramp > 0:
+                await self._send(name, "on", None)
+                await self._send(name, "bright", 1)
+                self.start_ramp(name, 1, max(1, bri), ramp)
+            else:
+                await self._send(name, "on", None)
+                await self._send(name, "bright", bri)
+
+    def find_preset(self, owner_id, preset_id):
+        p = self.profile(owner_id)
+        if not p:
+            return None
+        for pr in p.get("presets", []):
+            if pr["id"] == preset_id:
+                return pr
+        return None
+
+    # ---- schedules -----------------------------------------------------
+    @property
+    def schedules(self):
+        return _read_json(SCHEDULES_FILE, [])
+
+    def save_schedules(self, items):
+        _write_json(SCHEDULES_FILE, items)
+
+    def resolve_time(self, sc, d: date):
+        t = sc["time"]
+        kind = t.get("kind", "clock")
+        if kind == "clock":
+            minute = _parse_minutes(t.get("time", "00:00"))
+        else:
+            if self.loc is None:
+                log.warning("solar schedule needs 'location' in bulbs.json")
+                return None
+            try:
+                s = astral_sun(self.loc.observer, date=d, tzinfo=self.tz)
+                base = s["sunrise"] if kind == "sunrise" else s["sunset"]
+                minute = base.hour * 60 + base.minute + int(t.get("offset", 0))
+            except Exception as e:  # noqa: BLE001
+                log.warning("sun calc failed: %s", e)
+                return None
+        return minute % 1440
+
+    def resolved_week(self, sc):
+        """Resolved minute-of-day for each weekday (Mon=0..Sun=6) this week."""
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
+        return [self.resolve_time(sc, monday + timedelta(days=i)) for i in range(7)]
+
+    def target_bulbs(self, target):
+        """Expand a schedule target ('all' | bulb | 'group:<id>') to bulb names."""
+        if target == "all":
+            return list(self.bulbs)
+        if isinstance(target, str) and target.startswith("group:"):
+            g = self.group_by_id(target[6:])
+            return list(g["bulbs"]) if g else []
+        return [target] if target in self.bulbs else []
+
+    def _targets_overlap(self, a, b):
+        if a == "all" or b == "all" or a == b:
+            return True
+        return bool(set(self.target_bulbs(a)) & set(self.target_bulbs(b)))
+
+    def conflicts(self):
+        scheds = self.schedules
+        profs = {p["id"]: p for p in self.profiles}
+        res = {s["id"]: self.resolved_week(s) for s in scheds}
+        conflicts = []
+        for day in range(7):
+            for i, a in enumerate(scheds):
+                if not a.get("enabled", True) or day not in a.get("days", []):
+                    continue
+                ta = res[a["id"]][day]
+                if ta is None:
+                    continue
+                for b in scheds[i + 1:]:
+                    if not b.get("enabled", True) or day not in b.get("days", []):
+                        continue
+                    tb = res[b["id"]][day]
+                    if tb is None or ta != tb:
+                        continue
+                    if not self._targets_overlap(a.get("target", "all"), b.get("target", "all")):
+                        continue
+                    ka, kb = a["action"]["kind"], b["action"]["kind"]
+                    note = "on beats off" if {ka, kb} & {"on", "off"} and ka != kb else ""
+                    conflicts.append({
+                        "day": day,
+                        "a": {"id": a["id"], "name": a.get("name", ""),
+                              "owner": a.get("owner"),
+                              "color": (profs.get(a.get("owner")) or {}).get("color", "#888")},
+                        "b": {"id": b["id"], "name": b.get("name", ""),
+                              "owner": b.get("owner"),
+                              "color": (profs.get(b.get("owner")) or {}).get("color", "#888")},
+                        "note": note,
+                    })
+        return conflicts
+
+    async def execute_schedule(self, sc):
+        target = sc.get("target", "all")
+        act = sc.get("action", {})
+        kind = act.get("kind")
+        ramp = float(sc.get("ramp_minutes") or 0)
+        log.info("schedule fire: %s -> %s %s ramp=%s", sc.get("name"), target, kind, ramp)
+        if kind == "preset":
+            pr = self.find_preset(act.get("owner"), act.get("preset_id"))
+            if not pr:
+                log.warning("schedule %s references missing preset", sc.get("id"))
+                return
+            await self.apply_bulb_states(pr.get("bulbs", {}), ramp=ramp)
+            return
+        if isinstance(target, str) and target.startswith("group:"):
+            members = self.target_bulbs(target)
+            if not members:
+                log.warning("schedule %s: group %s missing or empty", sc.get("id"), target)
+                return
+            for name in members:
+                await self._schedule_apply(name, act, ramp)
+            return
+        await self._schedule_apply(target, act, ramp)
+
+    async def _schedule_apply(self, name, act, ramp):
+        """Apply an on/off schedule action to one target (a bulb name or 'all')."""
+        kind = act.get("kind")
+        if kind == "off":
+            if ramp > 0:
+                if name == "all":
+                    cur = max([st["brightness"] for st in self.state.values()] or [100])
+                else:
+                    cur = self.state.get(name, {}).get("brightness", 100)
+                self.start_ramp(name, max(1, int(cur)), 1, ramp, then_off=True)
+            else:
+                await self._send(name, "off", None)
+        elif kind == "on":
+            bri = int(act.get("brightness", 100))
+            if act.get("mode") == "color" and act.get("rgb"):
+                await self._send(name, "rgb", act["rgb"])
+            else:
+                await self._send(name, "temp", int(act.get("temp", 50)))
+            if ramp > 0:
+                await self._send(name, "on", None)
+                await self._send(name, "bright", 1)
+                self.start_ramp(name, 1, max(1, bri), ramp)
+            else:
+                await self._send(name, "on", None)
+                await self._send(name, "bright", bri)
+
+    async def scheduler_tick(self):
+        now = datetime.now(self.tz)
+        today = now.date()
+        due = []
+        for sc in self.schedules:
+            if not sc.get("enabled", True):
+                continue
+            if today.weekday() not in sc.get("days", []):
+                continue
+            minute = self.resolve_time(sc, today)
+            if minute is None:
+                continue
+            due_dt = datetime.combine(today, dtime(minute // 60, minute % 60), tzinfo=self.tz)
+            delta = (now - due_dt).total_seconds()
+            if 0 <= delta <= GRACE_SECONDS:
+                key = (sc["id"], today.isoformat())
+                if key in self.fired:
+                    continue
+                self.fired.add(key)
+                due.append(sc)
+        if not due:
+            return
+        # on beats off: run offs first, then set-style, then on
+        prio = {"off": 0, "preset": 1, "on": 2}
+        due.sort(key=lambda s: prio.get(s.get("action", {}).get("kind", ""), 1))
+        for sc in due:
+            try:
+                await self.execute_schedule(sc)
+            except Exception as e:  # noqa: BLE001
+                log.warning("schedule %s failed: %s", sc.get("id"), e)
+
+    async def scheduler_loop(self):
+        while True:
+            try:
+                await self.scheduler_tick()
+            except Exception as e:  # noqa: BLE001
+                log.warning("scheduler tick error: %s", e)
+            await asyncio.sleep(SCHEDULE_TICK)
+
+
+# --------------------------------------------------------------------------
+# HTTP
+# --------------------------------------------------------------------------
+def _profile_public(p):
+    return {"id": p["id"], "name": p["name"], "color": p.get("color", "#94a3b8"),
+            "requires_pin": bool(p.get("pin_hash")), "restricted": bool(p.get("restricted")),
+            "preset_count": len(p.get("presets", []))}
+
+
+def make_app(ctrl: Controller) -> web.Application:
+    app = web.Application()
+
+    @web.middleware
+    async def guard(request, handler):
+        remote = request.remote or ""
+        try:
+            ip = ipaddress.ip_address(remote)
+        except ValueError:
+            ip = None
+        if remote not in ("127.0.0.1", "::1") and (ip is None or not any(ip in n for n in ctrl.allow_nets)):
+            return web.Response(status=403, text="local network only")
+        try:
+            return await handler(request)
+        except web.HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.exception("handler error")
+            return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+    app.middlewares.append(guard)
+
+    # ---- static / state ------------------------------------------------
+    async def index(_req):
+        return web.FileResponse(STATIC / "index.html")
+
+    async def api_state(_req):
+        ctrl.reload_if_changed()
+        return web.json_response({
+            "bulbs": [{"name": n, "address": ctrl.addresses.get(n),
+                       "ble_address": ctrl.bulbs[n], "state": ctrl.state[n]}
+                      for n in ctrl.bulbs],
+            "profiles": [_profile_public(p) for p in ctrl.profiles],
+            "guest_access": ctrl.guest_access(),
+            "colors": ctrl.colors(),
+            "layout": ctrl.layout(),
+            "active_ramps": list(ctrl.ramps.keys()),
+            "connected": await ctrl.connected(),
+            "last_error": ctrl.last_error,
+            "server_time": time.strftime("%H:%M:%S"),
+        })
+
+    # ---- unlock --------------------------------------------------------
+    async def api_unlock(req):
+        body = await req.json()
+        pid = body.get("profile", "")
+        token = ctrl.unlock(pid, body.get("pin"))
+        if not token:
+            return web.json_response({"ok": False, "error": "bad PIN"}, status=403)
+        p = ctrl.profile(pid)
+        return web.json_response({"ok": True, "token": token, "profile": _profile_public(p)})
+
+    # ---- commands ------------------------------------------------------
+    async def api_command(req):
+        ctrl.reload_if_changed()
+        p = ctrl.token_profile(req)
+        if not p:
+            return web.json_response({"ok": False, "error": "locked"}, status=401)
+        try:
+            body = await req.json()
+            bulb = body.get("bulb", "all")
+            if p.get("restricted"):
+                ga = ctrl.guest_access()
+                if isinstance(bulb, str) and bulb.startswith("group:"):
+                    if bulb[6:] not in ga.get("groups", []):
+                        return web.json_response({"ok": False, "error": "guest cannot control that group"}, status=403)
+                elif bulb == "all":
+                    if not ga["allow_all"]:
+                        return web.json_response({"ok": False, "error": "guest cannot control all lights"}, status=403)
+                elif bulb not in ctrl.guest_allowed_bulbs(ga):
+                    return web.json_response({"ok": False, "error": "guest cannot control that bulb"}, status=403)
+            await ctrl.command(bulb, body.get("action", ""), body.get("value"))
+        except Exception as e:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        return web.json_response({"ok": True, "state": ctrl.state, "last_error": ctrl.last_error})
+
+    # ---- presets -------------------------------------------------------
+    async def api_presets(req):
+        ctrl.reload_if_changed()
+        p = ctrl.token_profile(req)
+        if not p:
+            return web.json_response({"ok": False, "error": "locked"}, status=401)
+        if p.get("restricted"):
+            out = []
+            for prof in ctrl.profiles:
+                for pr in prof.get("presets", []):
+                    if pr.get("guest_visible"):
+                        out.append({"id": pr["id"], "name": pr["name"], "owner": prof["id"],
+                                    "owner_name": prof["name"],
+                                    "color": prof.get("color", "#888"),
+                                    "guest_visible": True, "bulbs": pr.get("bulbs", {})})
+            return web.json_response({"ok": True, "guest": True, "presets": out})
+        out = [{"id": pr["id"], "name": pr["name"], "owner": p["id"],
+                "owner_name": p["name"], "color": p.get("color", "#888"),
+                "guest_visible": bool(pr.get("guest_visible")),
+                "bulbs": pr.get("bulbs", {})} for pr in p.get("presets", [])]
+        return web.json_response({"ok": True, "guest": False, "presets": out})
+
+    async def api_preset_save(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        name = (body.get("name") or "").strip()
+        if not name:
+            return web.json_response({"ok": False, "error": "name required"}, status=400)
+        raw = body.get("bulbs")
+        if raw is None:  # legacy single "scope" field
+            scope = body.get("scope", "all")
+            raw = list(ctrl.bulbs) if scope == "all" else [scope]
+        if not isinstance(raw, list):
+            return web.json_response({"ok": False, "error": "bad bulbs"}, status=400)
+        chosen = [b for b in raw if b in ctrl.bulbs]
+        if not chosen:
+            return web.json_response({"ok": False, "error": "pick at least one bulb"}, status=400)
+        snapshot = {n: dict(ctrl.state[n]) for n in chosen}
+        profs = ctrl.profiles
+        me = next(x for x in profs if x["id"] == p["id"])
+        me.setdefault("presets", []).append({
+            "id": secrets.token_hex(4), "name": name,
+            "guest_visible": bool(body.get("guest_visible")),
+            "bulbs": snapshot,
+        })
+        ctrl.save_profiles(profs)
+        return web.json_response({"ok": True})
+
+    async def api_preset_delete(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        profs = ctrl.profiles
+        me = next(x for x in profs if x["id"] == p["id"])
+        before = len(me.get("presets", []))
+        me["presets"] = [pr for pr in me.get("presets", []) if pr["id"] != body.get("id")]
+        if len(me["presets"]) == before:
+            return web.json_response({"ok": False, "error": "not found"}, status=404)
+        ctrl.save_profiles(profs)
+        return web.json_response({"ok": True})
+
+    async def api_preset_apply(req):
+        ctrl.reload_if_changed()
+        p = ctrl.token_profile(req)
+        if not p:
+            return web.json_response({"ok": False, "error": "locked"}, status=401)
+        body = await req.json()
+        pid = body.get("id")
+        pr = None
+        if p.get("restricted"):
+            for prof in ctrl.profiles:
+                for cand in prof.get("presets", []):
+                    if cand["id"] == pid and cand.get("guest_visible"):
+                        pr = cand
+        else:
+            pr = ctrl.find_preset(p["id"], pid)
+        if not pr:
+            return web.json_response({"ok": False, "error": "preset not found"}, status=404)
+        try:
+            await ctrl.apply_bulb_states(pr.get("bulbs", {}))
+        except Exception as e:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        return web.json_response({"ok": True, "state": ctrl.state})
+
+    # ---- schedules -----------------------------------------------------
+    async def api_schedules(_req):
+        scheds = ctrl.schedules
+        profs = {p["id"]: p for p in ctrl.profiles}
+        resolved = {s["id"]: ctrl.resolved_week(s) for s in scheds}
+        out = []
+        for s in scheds:
+            out.append({
+                "id": s["id"], "name": s.get("name", ""),
+                "enabled": bool(s.get("enabled", True)),
+                "owner": s.get("owner"),
+                "owner_name": (profs.get(s.get("owner")) or {}).get("name", "?"),
+                "owner_color": (profs.get(s.get("owner")) or {}).get("color", "#888"),
+                "days": s.get("days", []), "time": s.get("time", {}),
+                "target": s.get("target", "all"), "action": s.get("action", {}),
+                "ramp_minutes": s.get("ramp_minutes", 0),
+            })
+        return web.json_response({"ok": True, "schedules": out, "resolved": resolved,
+                                  "conflicts": ctrl.conflicts()})
+
+    async def api_schedule_save(req):
+        ctrl.reload_if_changed()
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        try:
+            name = (body.get("name") or "").strip() or "Untitled"
+            days = sorted({int(d) for d in body.get("days", [])})
+            if not days or any(d < 0 or d > 6 for d in days):
+                raise ValueError("pick at least one day")
+            t = body.get("time") or {}
+            kind = t.get("kind", "clock")
+            if kind == "clock":
+                _parse_minutes(t.get("time", "00:00"))
+                time_obj = {"kind": "clock", "time": t["time"]}
+            elif kind in ("sunrise", "sunset"):
+                if ctrl.loc is None:
+                    raise ValueError("sunrise/sunset schedules need a 'location' in bulbs.json")
+                time_obj = {"kind": kind, "offset": int(t.get("offset", 0))}
+            else:
+                raise ValueError("bad time kind")
+            target = body.get("target", "all")
+            if isinstance(target, str) and target.startswith("group:"):
+                if not ctrl.target_bulbs(target):
+                    raise ValueError("bad target group")
+            elif target != "all" and target not in ctrl.bulbs:
+                raise ValueError("bad target")
+            act = body.get("action") or {}
+            ak = act.get("kind")
+            if ak == "on":
+                action = {"kind": "on",
+                          "brightness": max(1, min(100, int(act.get("brightness", 100)))),
+                          "mode": act.get("mode", "white"),
+                          "temp": int(act.get("temp", 50))}
+                if action["mode"] == "color":
+                    action["rgb"] = [int(x) for x in act.get("rgb", [255, 0, 0])][:3]
+            elif ak == "off":
+                action = {"kind": "off"}
+            elif ak == "preset":
+                pr = ctrl.find_preset(p["id"], act.get("preset_id"))
+                if not pr:
+                    raise ValueError("preset not found")
+                action = {"kind": "preset", "owner": p["id"], "preset_id": pr["id"],
+                          "name": pr["name"]}
+            else:
+                raise ValueError("bad action")
+            ramp = max(0, min(60, int(body.get("ramp_minutes") or 0)))
+        except Exception as e:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+
+        items = ctrl.schedules
+        sid = body.get("id")
+        if sid:
+            found = next((s for s in items if s["id"] == sid), None)
+            if not found:
+                return web.json_response({"ok": False, "error": "not found"}, status=404)
+            found.update({"name": name, "days": days, "time": time_obj, "target": target,
+                          "action": action, "ramp_minutes": ramp,
+                          "enabled": bool(body.get("enabled", found.get("enabled", True)))})
+        else:
+            items.append({"id": secrets.token_hex(4), "name": name, "owner": p["id"],
+                          "enabled": True, "days": days, "time": time_obj,
+                          "target": target, "action": action, "ramp_minutes": ramp})
+        ctrl.save_schedules(items)
+        return web.json_response({"ok": True})
+
+    async def api_schedule_delete(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        ctrl.save_schedules([s for s in ctrl.schedules if s["id"] != body.get("id")])
+        return web.json_response({"ok": True})
+
+    async def api_schedule_toggle(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        items = ctrl.schedules
+        for s in items:
+            if s["id"] == body.get("id"):
+                s["enabled"] = bool(body.get("enabled"))
+                ctrl.save_schedules(items)
+                return web.json_response({"ok": True})
+        return web.json_response({"ok": False, "error": "not found"}, status=404)
+
+    async def api_schedule_run(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        sc = next((s for s in ctrl.schedules if s["id"] == body.get("id")), None)
+        if not sc:
+            return web.json_response({"ok": False, "error": "not found"}, status=404)
+        try:
+            await ctrl.execute_schedule(sc)
+        except Exception as e:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        return web.json_response({"ok": True})
+
+    async def api_guest_access_save(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        bulbs = [b for b in body.get("bulbs", []) if b in ctrl.bulbs]
+        groups = [g for g in body.get("groups", []) if isinstance(g, str)]
+        ctrl.save_guest_access(bool(body.get("allow_all", True)), bulbs, groups)
+        return web.json_response({"ok": True, "guest_access": ctrl.guest_access()})
+
+    async def api_profile_pin(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        new_pin = str(body.get("new_pin") or "")
+        if not (new_pin.isdigit() and 4 <= len(new_pin) <= 8):
+            return web.json_response({"ok": False, "error": "PIN must be 4-8 digits"}, status=400)
+        profs = ctrl.profiles
+        me = next((x for x in profs if x["id"] == p["id"]), None)
+        if not me:
+            return web.json_response({"ok": False, "error": "profile not found"}, status=404)
+        salt = secrets.token_hex(16)
+        me["pin_salt"] = salt
+        me["pin_hash"] = _hash_pin(new_pin, salt)
+        ctrl.save_profiles(profs)
+        # invalidate the profile's other unlocked sessions, keep the current one
+        cur = req.headers.get("X-Lampyrid-Token", "")
+        for tok, pid in list(ctrl.tokens.items()):
+            if pid == p["id"] and tok != cur:
+                ctrl.tokens.pop(tok, None)
+        return web.json_response({"ok": True})
+
+    async def api_colors(_req):
+        return web.json_response({"ok": True, "colors": ctrl.colors()})
+
+    async def api_color_save(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        name = (str(body.get("name") or "")).strip()[:40]
+        raw = body.get("rgb")
+        try:
+            rgb = [max(0, min(255, int(x))) for x in raw]
+        except Exception:  # noqa: BLE001
+            rgb = []
+        if len(rgb) != 3:
+            return web.json_response({"ok": False, "error": "rgb must be three numbers 0-255"}, status=400)
+        if not name:
+            return web.json_response({"ok": False, "error": "name required"}, status=400)
+        items = ctrl.colors()
+        items.append({"id": secrets.token_hex(4), "name": name, "rgb": rgb})
+        ctrl.save_colors(items)
+        return web.json_response({"ok": True, "colors": items})
+
+    async def api_color_delete(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        items = [c for c in ctrl.colors() if c["id"] != body.get("id")]
+        ctrl.save_colors(items)
+        return web.json_response({"ok": True, "colors": items})
+
+    async def api_layout_save(req):
+        p = ctrl.token_profile(req)
+        if not p or p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+        body = await req.json()
+        doc = ctrl.save_layout(body.get("groups"), body.get("ungrouped"))
+        return web.json_response({"ok": True, "layout": doc})
+
+    app.router.add_get("/", index)
+    app.router.add_post("/api/layout/save", api_layout_save)
+    app.router.add_post("/api/guest_access", api_guest_access_save)
+    app.router.add_post("/api/profile/pin", api_profile_pin)
+    app.router.add_get("/api/colors", api_colors)
+    app.router.add_post("/api/colors/save", api_color_save)
+    app.router.add_post("/api/colors/delete", api_color_delete)
+    app.router.add_get("/api/state", api_state)
+    app.router.add_post("/api/unlock", api_unlock)
+    app.router.add_post("/api/command", api_command)
+    app.router.add_get("/api/presets", api_presets)
+    app.router.add_post("/api/presets/save", api_preset_save)
+    app.router.add_post("/api/presets/delete", api_preset_delete)
+    app.router.add_post("/api/presets/apply", api_preset_apply)
+    app.router.add_get("/api/schedules", api_schedules)
+    app.router.add_post("/api/schedules/save", api_schedule_save)
+    app.router.add_post("/api/schedules/delete", api_schedule_delete)
+    app.router.add_post("/api/schedules/toggle", api_schedule_toggle)
+    app.router.add_post("/api/schedules/run", api_schedule_run)
+    app.router.add_static("/static", STATIC)
+    return app
+
+
+def main():
+    if not CFG.exists():
+        raise SystemExit(f"config not found: {CFG} (see examples/bulbs.json)")
+    cfg = json.loads(CFG.read_text())
+    ctrl = Controller(cfg)
+    app = make_app(ctrl)
+
+    async def _background(_app):
+        loop = asyncio.get_running_loop()
+
+        async def _warm():
+            try:
+                await ctrl._session_ready()
+            except Exception as e:  # noqa: BLE001
+                ctrl.last_error = None
+                print("warmup failed:", e, file=__import__("sys").stderr)
+
+        loop.create_task(_warm())
+        loop.create_task(ctrl.scheduler_loop())
+
+    app.on_startup.append(_background)
+    web.run_app(app, host="0.0.0.0", port=ctrl.port,
+                print=lambda *a, **k: print(*a, file=__import__("sys").stderr))
+
+
+if __name__ == "__main__":
+    main()
