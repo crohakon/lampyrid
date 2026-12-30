@@ -143,13 +143,27 @@ class PinLimiter:
 
 
 def _read_json(path: Path, default):
+    """Read JSON; a missing file gives defaults, a damaged one is kept and logged."""
     try:
         return json.loads(path.read_text())
-    except Exception:
+    except FileNotFoundError:
+        return default
+    except Exception as e:  # noqa: BLE001
+        log.error("data file %s is damaged (%s); keeping it and using defaults", path, e)
         return default
 
 
 def _write_json(path: Path, data):
+    # Never overwrite a damaged file: the user may want to recover its content.
+    if path.exists():
+        try:
+            json.loads(path.read_text())
+        except FileNotFoundError:
+            pass
+        except Exception as e:  # noqa: BLE001
+            log.error("refusing to overwrite damaged data file %s (%s)", path, e)
+            raise RuntimeError(
+                f"data file {path.name} is damaged; refusing to overwrite it")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2))
