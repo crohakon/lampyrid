@@ -1225,6 +1225,7 @@ def make_app(ctrl: Controller) -> web.Application:
             await ctrl.apply_bulb_states(pr.get("bulbs", {}))
         except Exception as e:  # noqa: BLE001
             return web.json_response({"ok": False, "error": str(e)}, status=400)
+        ctrl._note_change([b for b in pr.get("bulbs", {}) if b in ctrl.bulbs], "manual")
         return web.json_response({"ok": True, "state": ctrl.state})
 
     # ---- schedules -----------------------------------------------------
@@ -1350,6 +1351,7 @@ def make_app(ctrl: Controller) -> web.Application:
             await ctrl.execute_schedule(sc)
         except Exception as e:  # noqa: BLE001
             return web.json_response({"ok": False, "error": str(e)}, status=400)
+        ctrl._note_change(ctrl._schedule_bulbs(sc), "manual")
         return web.json_response({"ok": True})
 
     async def api_guest_access_save(req):
