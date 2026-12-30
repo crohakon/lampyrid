@@ -596,6 +596,11 @@ class Controller:
         await self._connect()
         return self._session
 
+    async def warm_up(self):
+        """Startup warm-up: connect under the same lock as commands."""
+        async with self._lock:
+            await self._session_ready()
+
     async def connected(self) -> bool:
         return bool(self._client is not None and self._client.is_connected and self._session is not None)
 
@@ -1662,7 +1667,7 @@ def main():
 
         async def _warm():
             try:
-                await ctrl._session_ready()
+                await ctrl.warm_up()
             except Exception as e:  # noqa: BLE001
                 ctrl.last_error = None
                 print("warmup failed:", e, file=__import__("sys").stderr)
