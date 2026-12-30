@@ -1,11 +1,20 @@
 # Real-bulb test checklist (after updating the laptop)
 
-Backup first (see `docs/update.md`):
+Backup first as in `docs/update.md` — exact path, saved to a file so a new
+terminal can find it:
 
 ```sh
-cp -a ~/.config/lampyrid ~/.config/lampyrid.bak-$(date +%Y%m%d-%H%M%S)
-chmod 700 ~/.config/lampyrid.bak-*
+BACKUP="$HOME/.config/lampyrid.bak-$(date +%Y%m%d-%H%M%S)"
+echo "$BACKUP" > "$HOME/.config/lampyrid-backup-path"
+chmod 600 "$HOME/.config/lampyrid-backup-path"
+cp -a "$HOME/.config/lampyrid" "$BACKUP"
+chmod 700 "$BACKUP"
+ls -la "$BACKUP"                    # bulbs.json, profiles.json, ... must be listed
 ```
+
+Keep test PINs at 4 digits: the old version's keypad only accepts 4-digit
+PINs, so a PIN longer than 4 digits cannot be typed after rolling back
+(see `docs/update.md`).
 
 ## Web app / keypad
 
@@ -38,4 +47,7 @@ chmod 700 ~/.config/lampyrid.bak-*
 ## Rollback
 
 If anything is wrong, follow the rollback section of `docs/update.md`
-(`systemctl --user stop`, `git switch main`, reinstall requirements, start).
+(`systemctl --user stop`, `git switch main`, reinstall requirements with
+`~/.local/bin/uv`, start), and use the guarded restore block there only if
+you need the backed-up data files. Remember: a PIN longer than 4 digits
+cannot be typed after rolling back.

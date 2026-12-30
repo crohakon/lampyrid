@@ -8,13 +8,44 @@ any placeholder credential, so the startup refusal will not trigger.
 
 ## Before anything else: back up the config
 
+Use an exact path (not a placeholder) and save it to a file so you can find
+it again from a new terminal:
+
 ```sh
-cp -a ~/.config/lampyrid ~/.config/lampyrid.bak-$(date +%Y%m%d-%H%M%S)
-chmod 700 ~/.config/lampyrid.bak-*
-ls -la ~/.config/lampyrid.bak-*     # confirm bulbs.json, profiles.json, ... are there
+BACKUP="$HOME/.config/lampyrid.bak-$(date +%Y%m%d-%H%M%S)"
+echo "$BACKUP" > "$HOME/.config/lampyrid-backup-path"
+chmod 600 "$HOME/.config/lampyrid-backup-path"
+cp -a "$HOME/.config/lampyrid" "$BACKUP"
+chmod 700 "$BACKUP"
+echo "backup is at $BACKUP"; ls -la "$BACKUP"     # bulbs.json, profiles.json, ... must be listed
 ```
 
-Keep the backup path from `ls` (referred to as `$BACKUP` below).
+In any later terminal the path is:
+
+```sh
+BACKUP="$(cat "$HOME/.config/lampyrid-backup-path")"
+```
+
+(`~/.config/lampyrid-backup-path` is a one-line file outside the config
+folder; it survives closing the terminal. Keep it and the backup private:
+mode 700/600, never commit them or paste their contents.)
+
+## Install / reinstall the requirements on this laptop
+
+The laptop's `~/lampyrid/.venv` has **no `pip` binary and no `pip` module**
+(checked read-only), but `~/.local/bin/uv` is installed. Use:
+
+```sh
+cd ~/lampyrid
+~/.local/bin/uv pip install --python .venv/bin/python -r requirements.txt
+```
+
+Fallback if `uv` is unavailable (the venv ships `ensurepip`):
+
+```sh
+.venv/bin/python -m ensurepip
+.venv/bin/python -m pip install -r requirements.txt
+```
 
 ## Update
 
@@ -25,7 +56,7 @@ systemctl --user status lampyrid-web.service   # note whether it is active
 git fetch origin
 git switch -c hardening origin/hardening        # or: git switch hardening
 git log --oneline -1                # confirm the hardening tip
-.venv/bin/pip install -r requirements.txt       # cync-lan is now pinned to 0.17.1
+~/.local/bin/uv pip install --python .venv/bin/python -r requirements.txt   # cync-lan pinned to 0.17.1
 systemctl --user restart lampyrid-web.service
 sleep 2
 systemctl --user is-active lampyrid-web.service
@@ -42,6 +73,27 @@ Then open the web app on a phone, log in with each profile, and check the
 profile picker, schedules page and a bulb command work. The old sessions die
 on restart (tokens are in memory), so everyone re-enters a PIN.
 
+## Restore the config backup (only if needed)
+
+The new version does not change the format of any config file, so a rollback
+normally needs only the code and requirements rollback. If you edited
+`~/.config/lampyrid/` during testing and want the old files back, first make
+sure `BACKUP` is set and actually holds `bulbs.json` — otherwise stop:
+
+<!-- restore-check:start -->
+```sh
+CONFIG_DIR="$HOME/.config/lampyrid"
+BACKUP="$(cat "$HOME/.config/lampyrid-backup-path" 2>/dev/null || true)"
+if [ -z "${BACKUP:-}" ] || [ ! -f "$BACKUP/bulbs.json" ]; then
+  echo "Refusing to restore: BACKUP is not set or has no bulbs.json" >&2
+  exit 1
+fi
+cp -a "$BACKUP"/. "$CONFIG_DIR"/
+```
+<!-- restore-check:end -->
+
+Run that block only after checking the printed `$BACKUP` path looks right.
+
 ## Rollback
 
 ```sh
@@ -49,19 +101,21 @@ cd ~/lampyrid
 systemctl --user stop lampyrid-web.service
 git switch main                     # or: git switch --detach 87811ad
 git log --oneline -1                # confirm the old commit
-.venv/bin/pip install -r requirements.txt       # restores the old requirement line
-# only if the new version changed data files (it does not migrate them):
-# cp -a "$BACKUP"/. ~/.config/lampyrid/
+~/.local/bin/uv pip install --python .venv/bin/python -r requirements.txt   # restores the old requirement line
 systemctl --user start lampyrid-web.service
 systemctl --user is-active lampyrid-web.service
 journalctl --user -u lampyrid-web.service -n 30 --no-pager
 ```
 
-The new version does not change the format of `bulbs.json`, `profiles.json`,
-`schedules.json`, `groups.json`, `colors.json` or `state.json`, so a rollback
-normally needs only the code and requirements rollback. Restoring `$BACKUP`
-is a safe extra step if anything in `~/.config/lampyrid/` was edited during
-testing.
+If you also need the old data files, run the guarded restore block above
+(it refuses when `BACKUP` is empty or has no `bulbs.json`) before starting
+the service.
+
+**Rollback caveat — PINs longer than 4 digits:** the old version's keypad
+only accepts 4-digit PINs (it stops at 4 digits). If you change a PIN to a
+longer than 4 digits (5–8) PIN while testing the new version, you cannot
+type it after rolling back. Keep test PINs at 4 digits, or reset the profile
+with `tools/add_profile.py` on the old version after rolling back.
 
 ## What is in the backup
 
