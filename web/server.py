@@ -236,6 +236,7 @@ class Controller:
         self.saved_brightness = self._load_saved_brightness()  # bulb -> brightness before a fade-off
         self._fade_ends = self._load_fade_ends()  # bulb -> fade-off end iso
         self._invalid_log = {}    # schedule id -> signature of the last logged error
+        self._started_at = time.monotonic()  # startup time; newer commands win over resumed fades
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
@@ -345,6 +346,11 @@ class Controller:
                 continue
             if end.tzinfo is None:
                 end = end.replace(tzinfo=self.tz)
+            lc = self._last_change.get(bulb)
+            if lc and lc[0] >= self._started_at:
+                log.info("saved fade-off for %s skipped: newer command", bulb)
+                self._clear_fade_end(bulb)
+                continue
             elapsed = (now.astimezone(timezone.utc)
                        - end.astimezone(timezone.utc)).total_seconds()
             if elapsed < 0:
