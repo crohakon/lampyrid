@@ -639,9 +639,40 @@ function setProfileChip() {
   $('profileDot').style.background = activeProfile.color || '#888';
 }
 
+let publicRetry = null, publicError = '';
 async function loadPublic() {
-  const j = await api('GET', '/api/public');
-  profiles = j.profiles || [];
+  try {
+    const j = await api('GET', '/api/public');
+    profiles = j.profiles || [];
+    publicError = '';
+    if (publicRetry) { clearTimeout(publicRetry); publicRetry = null; }
+    if ($('modalPicker').style.display === 'flex' && !activeProfile) openPicker();
+    return true;
+  } catch (e) {
+    publicError = "Couldn't load profiles — retrying…";
+    $('modalPicker').style.display = 'flex';
+    $('pickerList').innerHTML = `<span class="muted">${esc(publicError)}</span>`;
+    if (!publicRetry) {
+      publicRetry = setTimeout(async () => {
+        publicRetry = null;
+        if (await loadPublic()) await sessionOrPicker();
+      }, 2000);
+    }
+    return false;
+  }
+}
+async function sessionOrPicker() {
+  const sid = sessionStorage.getItem('lampyrid-profile');
+  const prof = (token && sid) ? profiles.find(p => p.id === sid) : null;
+  if (prof) {
+    activeProfile = prof;
+    document.body.classList.toggle('guest', !!activeProfile.restricted);
+    setProfileChip();
+    $('guestPanel').style.display = activeProfile.restricted ? '' : 'none';
+    await refresh();
+  } else {
+    clearAuth();
+  }
 }
 async function refresh() {
   if (!token) { await loadPublic(); return; }
@@ -696,6 +727,9 @@ function clearAuth() {
 function openPicker() {
   const box = $('pickerList');
   box.innerHTML = '';
+  if (!profiles.length) {
+    box.innerHTML = `<span class="muted">${esc(publicError || 'Loading profiles…')}</span>`;
+  }
   profiles.forEach(p => {
     const b = document.createElement('button');
     b.className = 'pickbtn';
@@ -1717,18 +1751,8 @@ $('schedSave').addEventListener('click', async () => {
 
 // ===================== boot =====================
 async function boot() {
-  try { await loadPublic(); } catch (e) {}
-  const sid = sessionStorage.getItem('lampyrid-profile');
-  const prof = (token && sid) ? profiles.find(p => p.id === sid) : null;
-  if (prof) {
-    activeProfile = prof;
-    document.body.classList.toggle('guest', !!activeProfile.restricted);
-    setProfileChip();
-    $('guestPanel').style.display = activeProfile.restricted ? '' : 'none';
-    await refresh();
-  } else {
-    clearAuth();
-  }
+  const ok = await loadPublic();
+  if (ok) await sessionOrPicker();     // load failure keeps the token and retries
   setInterval(() => { if (!document.hidden) refresh(); }, 20000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 }
