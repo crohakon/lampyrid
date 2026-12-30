@@ -948,8 +948,11 @@ class Controller:
             g_off = self._target_guard(supersede_after, "off")
         try:
             minutes = max(0.1, float(minutes))
-            steps = max(2, min(120, int(round(minutes * 2))))
-            interval = minutes * 60.0 / steps
+            # One step per second (at most 600 steps) so even a 1-minute fade
+            # is a smooth ramp; subtract _send's 0.25 s pause so the total
+            # duration stays close to `minutes`.
+            steps = max(2, min(600, int(round(minutes * 60))))
+            interval = max(0.05, minutes * 60.0 / steps - 0.25)
             for i in range(1, steps + 1):
                 await asyncio.sleep(interval)
                 targets = self._ramp_targets(bulb, exclude)
@@ -1176,16 +1179,21 @@ class Controller:
                     # Setting a bulb off keeps its remembered fade-off brightness
                     await self._send(name, "off", None, guard=g_off)
                     continue
-                if st.get("mode") == "color" and st.get("rgb"):
-                    await self._send(name, "rgb", st["rgb"], guard=g_color)
-                else:
-                    await self._send(name, "temp", st.get("temp", 50), guard=g_color)
                 bri = int(st.get("brightness", 100))
                 if ramp and ramp > 0:
-                    await self._send(name, "on", None, guard=g_on)
+                    # Start at 1% brightness and set colour/white before
+                    # ramping up; no full-power "on" first (avoids the flash).
                     await self._send(name, "bright", 1, guard=g_bright)
+                    if st.get("mode") == "color" and st.get("rgb"):
+                        await self._send(name, "rgb", st["rgb"], guard=g_color)
+                    else:
+                        await self._send(name, "temp", st.get("temp", 50), guard=g_color)
                     self.start_ramp(name, 1, max(1, bri), ramp, supersede_after=accepted_at)
                 else:
+                    if st.get("mode") == "color" and st.get("rgb"):
+                        await self._send(name, "rgb", st["rgb"], guard=g_color)
+                    else:
+                        await self._send(name, "temp", st.get("temp", 50), guard=g_color)
                     await self._send(name, "on", None, guard=g_on)
                     await self._send(name, "bright", bri, guard=g_bright)
             except Superseded:
@@ -1429,12 +1437,13 @@ class Controller:
         def full_steps():
             if kind == "off":
                 return [] if ramp > 0 else [("off", None, "off")]
-            if act.get("mode") == "color" and act.get("rgb"):
-                s = [("rgb", act["rgb"], "rgb"), ("on", None, "on")]
-            else:
-                s = [("temp", int(act.get("temp", 50)), "temp"), ("on", None, "on")]
-            s.append(("bright", 1 if ramp > 0 else bri, "bright"))
-            return s
+            color_step = (("rgb", act["rgb"], "rgb")
+                          if (act.get("mode") == "color" and act.get("rgb"))
+                          else ("temp", int(act.get("temp", 50)), "temp"))
+            if ramp > 0:
+                # Fade-on: start at 1%, then colour/white; no full-power "on".
+                return [("bright", 1, "bright"), color_step]
+            return [color_step, ("on", None, "on"), ("bright", bri, "bright")]
 
         steps = full_steps()
         all_valid = len(good) == len(self.bulbs) and bool(self.bulbs)
@@ -1534,17 +1543,23 @@ class Controller:
                     log.info("schedule off skipped %s: newer command", name)
         elif kind == "on":
             bri = int(act.get("brightness", 100))
+            color = act.get("rgb") if (act.get("mode") == "color" and act.get("rgb")) else None
             try:
-                if act.get("mode") == "color" and act.get("rgb"):
-                    await self._send(name, "rgb", act["rgb"], guard=g_color)
-                else:
-                    await self._send(name, "temp", int(act.get("temp", 50)), guard=g_color)
                 if ramp > 0:
-                    await self._send(name, "on", None, guard=g_on)
+                    # Fade-on: 1% brightness first, then colour/white, then
+                    # ramp up. Never send full-power "on" before dimming.
                     await self._send(name, "bright", 1, guard=g_bright)
+                    if color is not None:
+                        await self._send(name, "rgb", color, guard=g_color)
+                    else:
+                        await self._send(name, "temp", int(act.get("temp", 50)), guard=g_color)
                     self.start_ramp(name, 1, max(1, bri), ramp,
                                     supersede_after=supersede_after)
                 else:
+                    if color is not None:
+                        await self._send(name, "rgb", color, guard=g_color)
+                    else:
+                        await self._send(name, "temp", int(act.get("temp", 50)), guard=g_color)
                     await self._send(name, "on", None, guard=g_on)
                     await self._send(name, "bright", bri, guard=g_bright)
             except Superseded:

@@ -11,7 +11,7 @@ class StepGate:
         self.hold = True
 
     async def sleep(self, delay):
-        if delay >= 1.5 and self.hold:
+        if delay >= 0.5 and self.hold:
             await self.event.wait()
             self.event.clear()
         else:
@@ -31,10 +31,10 @@ def test_new_fade_off_during_fade_keeps_original_brightness(ctrl, fake, monkeypa
         await ctrl.execute_schedule(ctrl.schedules[0])
         gate.event.set()                                   # let step 1 run
         for _ in range(500):
-            if ctrl.state["office"]["brightness"] == 50:
+            if ctrl.state["office"]["brightness"] < 100:
                 break
             await real(0.001)
-        assert ctrl.state["office"]["brightness"] == 50, ctrl.state["office"]
+        assert 1 < ctrl.state["office"]["brightness"] < 100, ctrl.state["office"]
         assert ctrl.saved_brightness["office"] == 100
 
         # a second fade-off starts while the first is still running

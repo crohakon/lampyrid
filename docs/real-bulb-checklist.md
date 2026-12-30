@@ -35,9 +35,10 @@ PINs, so a PIN longer than 4 digits cannot be typed after rolling back
 - [ ] **Fade-off on a light already off:** record the bulb as off (turn it
   off), then trigger a fade-off schedule for it. It should just send Off — no
   brightness steps, no flash, and its remembered brightness must not change.
-- [ ] **Fade-on:** start a fade-on and watch for a bright flash. The code
-  sends power on before setting 1% brightness, so a brief flash at full
-  brightness is possible; note whether it happens.
+- [ ] **Fade-on:** start a fade-on and watch for a bright flash. It now sets
+  1% brightness and the colour/white first and ramps up from 1% (no
+  full-power "on" first); confirm there is no flash at the start and that
+  the rise is smooth (about one step per second).
 - [ ] **Turn on after a fade-off:** fade a bulb off from e.g. 80%, then turn it
   on normally. It should come back at the remembered brightness (80%), not 1%.
 - [ ] **Address 0 (only if you agree):** run the isolated two-bulb test from
