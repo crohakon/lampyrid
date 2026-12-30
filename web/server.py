@@ -943,8 +943,8 @@ class Controller:
         supersede_after = getattr(asyncio.current_task(), "_ramp_supersede_after", None)
         g_bright = g_off = None
         if supersede_after is not None:
-            g_bright = self._change_guard(supersede_after, "bright")
-            g_off = self._change_guard(supersede_after, "off")
+            g_bright = self._target_guard(supersede_after, "bright")
+            g_off = self._target_guard(supersede_after, "off")
         try:
             minutes = max(0.1, float(minutes))
             steps = max(2, min(120, int(round(minutes * 2))))
@@ -1130,6 +1130,17 @@ class Controller:
 
     def _any_superseded(self, bulbs, accepted_at, action) -> bool:
         return any(self._superseded(b, accepted_at, action) for b in bulbs)
+
+    def _any_changed(self, bulbs, since) -> bool:
+        return any(self._changed_since(b, since) for b in bulbs)
+
+    def _target_guard(self, accepted_at, action):
+        """Guard for _send: 'all' is checked against every bulb."""
+        def ok(b):
+            if b == "all":
+                return not self._any_superseded(list(self.bulbs), accepted_at, action)
+            return not self._superseded(b, accepted_at, action)
+        return ok
 
     def _change_guard(self, accepted_at, action=None):
         """Guard for _send: False once the pending action is superseded."""
@@ -1407,9 +1418,64 @@ class Controller:
         if not good:
             return
         accepted = self._note_change(good, src, self._act_actions(act, ramp))
+        if target == "all" and only is None and kind in ("off", "on"):
+            await self._schedule_all(act, ramp, good, accepted)
+            return
         for name in good:
             await self._schedule_apply(name, act, ramp, accepted=accepted,
                                        supersede_after=accepted)
+
+    async def _schedule_all(self, act, ramp, good, accepted):
+        """Whole-house schedule/run-now: one broadcast per step when eligible."""
+        kind = act.get("kind")
+        bri = int(act.get("brightness", 100))
+
+        def full_steps():
+            if kind == "off":
+                return [] if ramp > 0 else [("off", None, "off")]
+            if act.get("mode") == "color" and act.get("rgb"):
+                s = [("rgb", act["rgb"], "rgb"), ("on", None, "on")]
+            else:
+                s = [("temp", int(act.get("temp", 50)), "temp"), ("on", None, "on")]
+            s.append(("bright", 1 if ramp > 0 else bri, "bright"))
+            return s
+
+        steps = full_steps()
+        all_valid = len(good) == len(self.bulbs) and bool(self.bulbs)
+        eligible = bool(all_valid and steps and not self._any_changed(good, accepted))
+        if not eligible:
+            for name in good:
+                await self._schedule_apply(name, act, ramp, accepted=accepted,
+                                           supersede_after=accepted)
+            return
+        self.cancel_ramps("all")
+        remaining = steps
+        for idx, (action, value, _kind_act) in enumerate(steps):
+            guard = lambda _b, g=good: not self._any_changed(g, accepted)
+            try:
+                await self._send("all", action, value, guard=guard)
+            except Superseded:
+                log.info("broadcast schedule superseded at %s; per-bulb fallback", action)
+                remaining = steps[idx:]
+                break
+        else:
+            if kind == "on" and ramp > 0:
+                self.start_ramp("all", 1, max(1, bri), ramp, supersede_after=accepted)
+            return
+        # Fall back to one bulb at a time for the remaining steps.
+        for name in good:
+            if any(not self._superseded(name, accepted, ka) for _a, _v, ka in remaining):
+                self.cancel_ramps(name)
+            for action, value, ka in remaining:
+                try:
+                    await self._send(name, action, value,
+                                     guard=self._change_guard(accepted, ka))
+                except Superseded:
+                    continue
+            if kind == "on" and ramp > 0 and not (
+                    self._superseded(name, accepted, "on")
+                    and self._superseded(name, accepted, "bright")):
+                self.start_ramp(name, 1, max(1, bri), ramp, supersede_after=accepted)
 
     @staticmethod
     def _act_actions(act, ramp):
