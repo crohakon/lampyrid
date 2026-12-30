@@ -600,7 +600,17 @@ class Controller:
         return bool(self._client is not None and self._client.is_connected and self._session is not None)
 
     def _target(self, bulb: str) -> int:
-        return 0xFFFF if bulb == "all" else int(self.addresses.get(bulb, 0))
+        if bulb == "all":
+            return 0xFFFF
+        if bulb not in self.bulbs:
+            raise ValueError(f"unknown bulb {bulb!r}")
+        addr = self.addresses.get(bulb)
+        if addr is None:
+            raise ValueError(f"bulb {bulb!r} has no mesh address configured")
+        try:
+            return int(addr)
+        except (TypeError, ValueError):
+            raise ValueError(f"bulb {bulb!r} has an invalid mesh address {addr!r}")
 
     async def _send(self, bulb, action, value):
         """Low-level: send one command (lock, connect, retry) and track state."""
