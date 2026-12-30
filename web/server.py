@@ -226,6 +226,10 @@ def _is_whole(v, lo, hi) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
 
 
+class Superseded(Exception):
+    """A fade step or retry was overtaken by a newer command after waiting for the lock."""
+
+
 class Controller:
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -376,8 +380,7 @@ class Controller:
                 continue
             if end.tzinfo is None:
                 end = end.replace(tzinfo=self.tz)
-            lc = self._last_change.get(bulb)
-            if lc and lc[0] >= self._started_at:
+            if self._changed_since(bulb, self._started_at):
                 log.info("saved fade-off for %s skipped: newer command", bulb)
                 self._clear_fade_end(bulb)
                 continue
@@ -392,13 +395,20 @@ class Controller:
                 cur = int(st.get("brightness", 100))
                 self.saved_brightness.setdefault(bulb, cur)
                 self._save_saved_brightness()
-                self.start_ramp(bulb, max(1, cur), 1, remaining_min, then_off=True)
+                self.start_ramp(bulb, max(1, cur), 1, remaining_min, then_off=True,
+                                supersede_after=self._started_at)
                 log.info("resuming fade-off for %s (%ds left)", bulb, int(-elapsed))
             elif elapsed < OFF_RETRY_WINDOW:
                 log.info("fade-off for %s ended %ds ago; sending off", bulb, int(elapsed))
                 ok = True
                 try:
-                    await self._send(bulb, "off", None)
+                    await self._send(
+                        bulb, "off", None,
+                        guard=lambda x: not self._changed_since(x, self._started_at))
+                except Superseded:
+                    log.info("resume off for %s skipped after lock: newer command", bulb)
+                    self._clear_fade_end(bulb)
+                    continue
                 except Exception as e:  # noqa: BLE001
                     log.warning("resume off for %s failed: %s; retrying", bulb, e)
                     await self._retry_final_off([bulb], failed_at=self._started_at)
@@ -742,8 +752,12 @@ class Controller:
         except (TypeError, ValueError):
             raise ValueError(f"bulb {bulb!r} has an invalid mesh address {addr!r}")
 
-    async def _send(self, bulb, action, value):
-        """Low-level: send one command (lock, connect, retry) and track state."""
+    async def _send(self, bulb, action, value, guard=None):
+        """Low-level: send one command (lock, connect, retry) and track state.
+
+        `guard(bulb)` is called after the lock is acquired, immediately before
+        sending; if it returns False, Superseded is raised and nothing is sent.
+        """
         if bulb != "all" and bulb not in self.bulbs:
             raise ValueError(f"unknown bulb {bulb!r}")
         if action not in ("on", "off", "bright", "temp", "rgb"):
@@ -775,6 +789,8 @@ class Controller:
             self.reload_if_changed()
             if bulb != "all" and bulb not in self.bulbs:
                 raise ValueError(f"unknown bulb {bulb!r}")
+            if guard is not None and not guard(bulb):
+                raise Superseded()
             target = self._target(bulb)
             last = None
             for attempt in range(2):
@@ -846,12 +862,14 @@ class Controller:
             t.cancel()
             self._clear_fade_end(k)
 
-    def start_ramp(self, bulb: str, start: int, end: int, minutes: float, then_off: bool = False):
+    def start_ramp(self, bulb: str, start: int, end: int, minutes: float,
+                   then_off: bool = False, supersede_after=None):
         self.cancel_ramps(bulb)
         exclude = set()
         task = asyncio.get_running_loop().create_task(
             self._ramp(bulb, start, end, minutes, then_off, exclude))
         task._ramp_exclude = exclude
+        task._ramp_supersede_after = supersede_after
         self.ramps[bulb] = task
 
     def _ramp_targets(self, bulb, exclude):
@@ -879,19 +897,27 @@ class Controller:
             if time.monotonic() - failed_at > OFF_RETRY_WINDOW:
                 return
             for b in list(remaining):
-                lc = self._last_change.get(b)
-                if lc and lc[0] > failed_at:
+                if self._changed_since(b, failed_at):
                     log.info("fade-off retry for %s dropped: newer command", b)
                     remaining.remove(b)
                     continue
                 try:
-                    await self._send(b, "off", None)
+                    await self._send(b, "off", None,
+                                     guard=lambda x, fa=failed_at:
+                                     not self._changed_since(x, fa))
+                    remaining.remove(b)
+                except Superseded:
+                    log.info("fade-off retry for %s dropped after lock: newer command", b)
                     remaining.remove(b)
                 except Exception as e:  # noqa: BLE001
                     log.warning("fade-off retry for %s failed: %s", b, e)
 
     async def _ramp(self, bulb, start, end, minutes, then_off, exclude=None):
         exclude = exclude if exclude is not None else set()
+        supersede_after = getattr(asyncio.current_task(), "_ramp_supersede_after", None)
+        guard = None
+        if supersede_after is not None:
+            guard = lambda b: not self._changed_since(b, supersede_after)
         try:
             minutes = max(0.1, float(minutes))
             steps = max(2, min(120, int(round(minutes * 2))))
@@ -905,14 +931,22 @@ class Controller:
                 level = max(1, val) if end > 0 else val
                 for tgt in targets:
                     try:
-                        await self._send(tgt, "bright", level)
+                        await self._send(tgt, "bright", level, guard=guard)
+                    except Superseded:
+                        log.info("fade %s stopped: newer command", tgt)
+                        self._clear_fade_end(bulb)
+                        return
                     except Exception as e:  # noqa: BLE001
                         # One failed step must not end the fade.
                         log.warning("ramp %s step failed: %s", tgt, e)
             if then_off:
                 for tgt in self._ramp_targets(bulb, exclude):
                     try:
-                        await self._send(tgt, "off", None)
+                        await self._send(tgt, "off", None, guard=guard)
+                    except Superseded:
+                        log.info("fade %s final off skipped: newer command", tgt)
+                        self._clear_fade_end(bulb)
+                        return
                     except Exception as e:  # noqa: BLE001
                         log.warning("ramp %s final off failed: %s", tgt, e)
                 pending = [b for b in self._bulbs_for(bulb)
@@ -973,20 +1007,21 @@ class Controller:
             for name in g["bulbs"]:
                 if self._skip_bad_address(name):
                     continue
-                self.cancel_ramps(name)
-                await self._send(name, action, value)
+                # record acceptance before waiting for the BLE lock/connection
                 self._note_change([name], "manual")
                 self._clear_fade_end(name)
+                self.cancel_ramps(name)
+                await self._send(name, action, value)
                 if action in ("bright", "temp", "rgb"):
                     self.saved_brightness.pop(name, None)
                     self._save_saved_brightness()
             return
+        touched = self._bulbs_for(bulb)
+        self._note_change(touched, "manual")     # accepted: before any waiting
+        for b in touched:
+            self._clear_fade_end(b)              # a newer command cancels a saved fade
         self.cancel_ramps(bulb)
         await self._send(bulb, action, value)
-        touched = self._bulbs_for(bulb)
-        self._note_change(touched, "manual")
-        for b in touched:
-            self._clear_fade_end(b)      # a newer command cancels any saved fade
         if action in ("bright", "temp", "rgb"):
             for b in touched:
                 self.saved_brightness.pop(b, None)
@@ -1004,6 +1039,10 @@ class Controller:
         t = time.monotonic()
         for b in bulbs:
             self._last_change[b] = (t, source)
+
+    def _changed_since(self, bulb, since) -> bool:
+        lc = self._last_change.get(bulb)
+        return bool(lc and lc[0] > since)
 
     def _schedule_bulbs(self, sc):
         """Bulb names a schedule will touch (preset contents, or its target)."""
@@ -1605,11 +1644,11 @@ def make_app(ctrl: Controller) -> web.Application:
             pr = ctrl.find_preset(p["id"], pid)
         if not pr:
             return web.json_response({"ok": False, "error": "preset not found"}, status=404)
+        ctrl._note_change([b for b in pr.get("bulbs", {}) if b in ctrl.bulbs], "manual")
         try:
             await ctrl.apply_bulb_states(pr.get("bulbs", {}))
         except Exception as e:  # noqa: BLE001
             return web.json_response({"ok": False, "error": str(e)}, status=400)
-        ctrl._note_change([b for b in pr.get("bulbs", {}) if b in ctrl.bulbs], "manual")
         return web.json_response({"ok": True, "state": ctrl.state})
 
     # ---- schedules -----------------------------------------------------
@@ -1747,11 +1786,11 @@ def make_app(ctrl: Controller) -> web.Application:
         sc = next((s for s in ctrl.schedules if s["id"] == body.get("id")), None)
         if not sc:
             return web.json_response({"ok": False, "error": "not found"}, status=404)
+        ctrl._note_change(ctrl._schedule_bulbs(sc), "manual")
         try:
             await ctrl.execute_schedule(sc)
         except Exception as e:  # noqa: BLE001
             return web.json_response({"ok": False, "error": str(e)}, status=400)
-        ctrl._note_change(ctrl._schedule_bulbs(sc), "manual")
         return web.json_response({"ok": True})
 
     async def api_guest_access_save(req):

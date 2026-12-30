@@ -87,11 +87,11 @@ def test_recheck_happens_just_before_acting_on_each_bulb(ctrl, fake, monkeypatch
     fake.install(c2)
     orig_send = c2._send
 
-    async def spy(bulb, action, value):
+    async def spy(bulb, action, value, **kwargs):
         if bulb == "office" and action == "off":
             # a command for hallway arrives while resume is working on office
             c2._last_change["hallway"] = (time.monotonic() + 1000.0, "manual")
-        return await orig_send(bulb, action, value)
+        return await orig_send(bulb, action, value, **kwargs)
 
     c2._send = spy
 
