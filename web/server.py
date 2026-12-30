@@ -177,6 +177,8 @@ class Controller:
         self.fired = set()        # (schedule id, date iso, time)
         self.pin_limiter = PinLimiter()
         self._unlock_lock = asyncio.Lock()
+        self._last_change = {}    # bulb -> (monotonic time, source of last command)
+        self._failed_retries = {}  # fired key -> {"at": monotonic, "bulbs": set}
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
@@ -528,9 +530,43 @@ class Controller:
             for name in g["bulbs"]:
                 self.cancel_ramps(name)
                 await self._send(name, action, value)
+                self._note_change([name], "manual")
             return
         self.cancel_ramps(bulb)
         await self._send(bulb, action, value)
+        self._note_change(self._bulbs_for(bulb), "manual")
+
+    def _bulbs_for(self, target):
+        """Bulb names a command target ('all' | bulb | 'group:<id>') touches."""
+        if target == "all":
+            return list(self.bulbs)
+        if isinstance(target, str) and target.startswith("group:"):
+            return self.target_bulbs(target)
+        return [target] if target in self.bulbs else []
+
+    def _note_change(self, bulbs, source):
+        t = time.monotonic()
+        for b in bulbs:
+            self._last_change[b] = (t, source)
+
+    def _schedule_bulbs(self, sc):
+        """Bulb names a schedule will touch (preset contents, or its target)."""
+        act = sc.get("action", {})
+        if act.get("kind") == "preset":
+            pr = self.find_preset(act.get("owner"), act.get("preset_id"))
+            if not pr:
+                return []
+            return [b for b in pr.get("bulbs", {}) if b in self.bulbs]
+        return self.target_bulbs(sc.get("target", "all"))
+
+    def _retry_superseded(self, sc, failed):
+        """True if a newer command/schedule touched the same bulbs since the failure."""
+        own = sc.get("id")
+        for b in failed["bulbs"]:
+            lc = self._last_change.get(b)
+            if lc and lc[0] > failed["at"] and lc[1] != own:
+                return True
+        return False
 
     # ---- preset application -------------------------------------------
     async def apply_bulb_states(self, bulb_states: dict, ramp: float = 0):
@@ -712,12 +748,23 @@ class Controller:
                 key = (sc["id"], today.isoformat(), due_dt.strftime("%H:%M"))
                 if key in self.fired:
                     continue
+                failed = self._failed_retries.get(key)
+                if failed is not None and self._retry_superseded(sc, failed):
+                    # A newer schedule or manual command already changed these
+                    # bulbs: drop the retry instead of overriding it.
+                    log.info("schedule %s retry skipped: superseded", sc.get("id"))
+                    self.fired.add(key)
+                    self._failed_retries.pop(key, None)
+                    continue
                 due.append((sc, key))
         if not due:
             return
         # on beats off: run offs first, then set-style, then on
         prio = {"off": 0, "preset": 1, "on": 2}
         due.sort(key=lambda sk: prio.get(sk[0].get("action", {}).get("kind", ""), 1))
+        mono = time.monotonic()
+        for k in [k for k, v in self._failed_retries.items() if mono - v["at"] > GRACE_SECONDS]:
+            self._failed_retries.pop(k, None)
         for sc, key in due:
             try:
                 await self.execute_schedule(sc)
@@ -725,7 +772,11 @@ class Controller:
                 # Bluetooth failure: leave it unfired so a later tick retries
                 # while still inside the catch-up window.
                 log.warning("schedule %s failed: %s", sc.get("id"), e)
+                self._failed_retries[key] = {"at": time.monotonic(),
+                                             "bulbs": set(self._schedule_bulbs(sc))}
                 continue
+            self._failed_retries.pop(key, None)
+            self._note_change(self._schedule_bulbs(sc), sc.get("id"))
             self.fired.add(key)
 
     async def scheduler_loop(self):
