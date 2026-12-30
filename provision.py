@@ -320,12 +320,18 @@ async def provision_one(cfg, b, cname, rgb):
         return None
 
     addr = next_free_addr(cfg)
+    addr_ok = False
     try:
         await s.send(0x0000, 0xE0, struct.pack("<H", addr))
         log(f"  set-address {addr} sent")
+        addr_ok = True
     except Exception as e:  # noqa: BLE001
         log("  set-address error:", type(e).__name__, e)
     await disconnect(c)
+    if not addr_ok:
+        log("  address write FAILED - NOT saving this bulb; a successful login "
+            "afterwards does not prove the address was set")
+        return None
     await asyncio.sleep(2.5)
 
     # verify + make it white so the next colour is unambiguous

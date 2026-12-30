@@ -71,3 +71,74 @@ def test_provision_one_disconnects_bulb_on_ctrl_c_at_name_prompt(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         asyncio.run(provision.provision_one(cfg, bulb, "RED", (255, 0, 0)))
     assert client.disconnected >= 1, "bulb was not disconnected after Ctrl-C at the name prompt"
+
+
+class FakeClient:
+    def __init__(self):
+        self.disconnected = 0
+
+    async def disconnect(self):
+        self.disconnected += 1
+
+
+def fast_sleep(monkeypatch):
+    real = asyncio.sleep
+
+    async def fast(delay):
+        await real(0)
+
+    monkeypatch.setattr(asyncio, "sleep", fast)
+
+
+def test_failed_address_write_does_not_save_bulb(monkeypatch):
+    fast_sleep(monkeypatch)
+
+    class Session:
+        def __init__(self):
+            self.sent = []
+            self.fail_addr = False
+
+        async def set_power(self, *a):
+            pass
+
+        async def set_brightness(self, *a):
+            pass
+
+        async def set_rgb(self, *a):
+            pass
+
+        async def set_colour_temp(self, *a):
+            pass
+
+        async def send(self, target, opcode, payload):
+            self.sent.append((target, opcode))
+            if self.fail_addr and opcode == 0xE0:
+                raise RuntimeError("address write failed")
+
+    session = Session()
+    session.fail_addr = True
+    client = FakeClient()
+
+    async def get_session(cfg, mac):
+        return client, session, True
+
+    async def req_session(cfg, mac):
+        return FakeClient(), session, True         # login succeeds again
+
+    async def disconnect(c):
+        await c.disconnect()
+
+    saves = []
+    monkeypatch.setattr(provision, "get_session", get_session)
+    monkeypatch.setattr(provision, "req_session", req_session)
+    monkeypatch.setattr(provision, "disconnect", disconnect)
+    monkeypatch.setattr(provision, "ask_name", lambda cfg, cname: "porch")
+    monkeypatch.setattr(provision, "save_cfg", lambda cfg: saves.append(dict(cfg)))
+
+    cfg = {"bulbs": {}, "mesh_addresses": {}}
+    bulb = {"mac": "AA:BB:CC:DD:EE:09", "rssi": -50}
+    res = asyncio.run(provision.provision_one(cfg, bulb, "RED", (255, 0, 0)))
+    assert res is None, "bulb was reported as provisioned after a failed address write"
+    assert saves == [], "bulb was saved even though the address write failed"
+    assert cfg["bulbs"] == {} and cfg["mesh_addresses"] == {}
+    assert ("AA:BB:CC:DD:EE:09") not in cfg["bulbs"].values()
