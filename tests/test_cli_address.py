@@ -50,3 +50,18 @@ def test_valid_mesh_address_is_used(monkeypatch, clean_config):
     monkeypatch.setattr(cli, "command_bulb", fake)
     asyncio.run(cli.run(["--bulb", "office", "on"]))
     assert calls == [("office", "AA:BB:CC:DD:EE:01", 5)]
+
+
+def test_cli_out_of_range_message_uses_254(monkeypatch, clean_config, capsys):
+    write_cfg(clean_config, {"office": 255})
+
+    async def fake(*a, **k):
+        raise AssertionError("must not connect")
+
+    monkeypatch.setattr(cli, "command_bulb", fake)
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(cli.run(["--bulb", "office", "on"]))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "1-254" in err, f"message does not say 1-254: {err!r}"
+    assert "65534" not in err, f"message still says 1-65534: {err!r}"

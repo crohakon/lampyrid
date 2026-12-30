@@ -129,7 +129,7 @@ async def run(argv):
               "fix bulbs.json (address must be 1-254)", file=sys.stderr)
         raise SystemExit(1)
     if not 1 <= target <= 254:
-        print(f"{name}: mesh address {target} is out of range; must be 1-65534",
+        print(f"{name}: mesh address {target} is out of range; must be 1-254",
               file=sys.stderr)
         raise SystemExit(1)
     try:
