@@ -481,6 +481,7 @@ class Controller:
         for name, st in bulb_states.items():
             if name not in self.bulbs:
                 continue
+            self.cancel_ramps(name)
             if not st.get("on", True):
                 await self._send(name, "off", None)
                 continue
@@ -612,6 +613,8 @@ class Controller:
     async def _schedule_apply(self, name, act, ramp):
         """Apply an on/off schedule action to one target (a bulb name or 'all')."""
         kind = act.get("kind")
+        if name == "all" or name in self.bulbs:
+            self.cancel_ramps(name)
         if kind == "off":
             if ramp > 0:
                 if name == "all":

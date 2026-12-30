@@ -94,6 +94,46 @@ def make_profile(pid, name=None, pin=None, restricted=False, color="#34d399", pr
     return p
 
 
+def write_schedules(items):
+    (server.CONF_DIR / "schedules.json").write_text(json.dumps(items))
+    return items
+
+
+def write_groups(doc):
+    (server.CONF_DIR / "groups.json").write_text(json.dumps(doc))
+    return doc
+
+
+def make_schedule(sid="s1", name="Test", time_obj=None, days=None, target="all",
+                  action=None, ramp_minutes=0, enabled=True, owner="joe"):
+    return {
+        "id": sid, "name": name, "owner": owner, "enabled": enabled,
+        "days": days if days is not None else list(range(7)),
+        "time": time_obj or {"kind": "clock", "time": "10:00"},
+        "target": target,
+        "action": action or {"kind": "off"},
+        "ramp_minutes": ramp_minutes,
+    }
+
+
+def freeze_clock(monkeypatch, when):
+    """Make server.datetime.now(tz) return `when` (timezone-aware)."""
+    import datetime as _dt
+
+    class Frozen(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return when.replace(tzinfo=None)
+            return when.astimezone(tz)
+
+    monkeypatch.setattr(server, "datetime", Frozen)
+
+
+def fired_key(ctrl, sid):
+    return next((k for k in ctrl.fired if k[0] == sid), None)
+
+
 @pytest.fixture
 def fake():
     return FakeBLE()
