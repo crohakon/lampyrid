@@ -47,11 +47,11 @@ def test_profile_pin_change_accepts_4_to_8_only(ctrl):
             headers = {"X-Lampyrid-Token": (await r.json())["token"]}
             for bad in ("123", "123456789", "abcd", ""):
                 r = await http.post("/api/profile/pin", headers=headers,
-                                    json={"new_pin": bad})
+                                    json={"current_pin": "1234", "new_pin": bad})
                 assert r.status == 400, f"PIN {bad!r} accepted"
             for ok in ("1234", "12345678"):
                 r = await http.post("/api/profile/pin", headers=headers,
-                                    json={"new_pin": ok})
+                                    json={"current_pin": "1234", "new_pin": ok})
                 assert r.status == 200, (ok, await r.text())
     run(go())
 

@@ -1755,23 +1755,58 @@ def make_app(ctrl: Controller) -> web.Application:
         p = ctrl.token_profile(req)
         if not p or p.get("restricted"):
             return web.json_response({"ok": False, "error": "not allowed"}, status=403)
-        body = await req.json()
-        new_pin = str(body.get("new_pin") or "")
+        try:
+            body = await req.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": "invalid JSON"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "JSON object expected"}, status=400)
+        new_pin = body.get("new_pin")
+        current_pin = body.get("current_pin")
+        if not isinstance(new_pin, str) or not isinstance(current_pin, str):
+            return web.json_response(
+                {"ok": False, "error": "current PIN and new PIN must be text"}, status=400)
         if not (new_pin.isdigit() and 4 <= len(new_pin) <= 8):
             return web.json_response({"ok": False, "error": "PIN must be 4-8 digits"}, status=400)
-        profs = ctrl.profiles
-        me = next((x for x in profs if x["id"] == p["id"]), None)
-        if not me:
-            return web.json_response({"ok": False, "error": "profile not found"}, status=404)
-        salt = secrets.token_hex(16)
-        me["pin_salt"] = salt
-        me["pin_hash"] = _hash_pin(new_pin, salt)
-        ctrl.save_profiles(profs)
-        # invalidate the profile's other unlocked sessions, keep the current one
-        cur = req.headers.get("X-Lampyrid-Token", "")
-        for tok, pid in list(ctrl.tokens.items()):
-            if pid == p["id"] and tok != cur:
-                ctrl.tokens.pop(tok, None)
+        pid = p["id"]
+        key = (pid, req.remote or "")
+        async with ctrl._unlock_lock:
+            profs = ctrl.profiles
+            me = next((x for x in profs if x["id"] == pid), None)
+            if not me:
+                return web.json_response({"ok": False, "error": "profile not found"}, status=404)
+            wait = ctrl.pin_limiter.retry_after(key)
+            if not wait and ctrl.pin_limiter.is_full(key):
+                wait = max(1, ctrl.pin_limiter.soonest_retry_after())
+            if wait:
+                return web.json_response(
+                    {"ok": False, "error": f"too many attempts, try again in {wait}s",
+                     "retry_after": wait}, status=429,
+                    headers={"Retry-After": str(wait)})
+
+            def _pin_ok():
+                if not me.get("pin_hash"):
+                    return False
+                return _hash_pin(current_pin, me.get("pin_salt", "")) == me["pin_hash"]
+
+            if not await asyncio.to_thread(_pin_ok):
+                if ctrl.pin_limiter.fail(key) is None:
+                    wait = max(1, ctrl.pin_limiter.soonest_retry_after())
+                    return web.json_response(
+                        {"ok": False, "error": f"too many attempts, try again in {wait}s",
+                         "retry_after": wait}, status=429,
+                        headers={"Retry-After": str(wait)})
+                return web.json_response({"ok": False, "error": "wrong current PIN"}, status=403)
+            ctrl.pin_limiter.success(key)
+            salt = secrets.token_hex(16)
+            me["pin_salt"] = salt
+            me["pin_hash"] = _hash_pin(new_pin, salt)
+            ctrl.save_profiles(profs)
+            # invalidate the profile's other unlocked sessions, keep the current one
+            cur = req.headers.get("X-Lampyrid-Token", "")
+            for tok, tpid in list(ctrl.tokens.items()):
+                if tpid == pid and tok != cur:
+                    ctrl.tokens.pop(tok, None)
         return web.json_response({"ok": True})
 
     async def api_colors(_req):

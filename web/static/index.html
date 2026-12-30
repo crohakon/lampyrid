@@ -551,7 +551,7 @@ let activeProfile = null;    // profile object
 let selectedDay = (new Date().getDay() + 6) % 7;   // Mon=0
 let editingSched = null;
 let pinTarget = null, pinBuf = '', pinBusy = false;
-let pinMode = 'unlock', pinNew = '';
+let pinMode = 'unlock', pinNew = '', pinCurrent = '';
 
 const DAY_SHORT = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 
@@ -704,11 +704,16 @@ function openPin(p) {
 function openChangePin() {
   if (!activeProfile || activeProfile.restricted) return;
   $('modalPicker').style.display = 'none';
-  pinMode = 'new'; pinNew = ''; pinBuf = ''; drawPin(); $('pinErr').textContent = '';
-  $('pinTitle').textContent = `New PIN for ${activeProfile.name}`;
+  pinMode = 'current'; pinCurrent = ''; pinNew = ''; pinBuf = ''; drawPin(); $('pinErr').textContent = '';
+  $('pinTitle').textContent = `Current PIN for ${activeProfile.name}`;
   $('modalPin').style.display = 'flex';
 }
 async function pinStep() {
+  if (pinMode === 'current') {
+    pinCurrent = pinBuf; pinBuf = ''; pinMode = 'new'; drawPin();
+    $('pinErr').textContent = ''; $('pinTitle').textContent = `New PIN for ${activeProfile.name}`;
+    return;
+  }
   if (pinMode === 'new') {
     pinNew = pinBuf; pinBuf = ''; pinMode = 'confirm'; drawPin();
     $('pinErr').textContent = ''; $('pinTitle').textContent = 'Confirm new PIN';
@@ -722,12 +727,15 @@ async function pinStep() {
       return;
     }
     try {
-      await api('POST', '/api/profile/pin', { new_pin: pinNew }, true);
+      await api('POST', '/api/profile/pin', { current_pin: pinCurrent, new_pin: pinNew }, true);
       $('modalPin').style.display = 'none'; pinMode = 'unlock';
       toast('PIN changed');
     } catch (e) {
       if (e.locked) { $('modalPin').style.display = 'none'; clearAuth(); return; }
-      pinBuf = ''; drawPin(); $('pinErr').textContent = 'Failed: ' + e.message;
+      pinBuf = ''; pinNew = ''; pinCurrent = ''; pinMode = 'current'; drawPin();
+      $('pinTitle').textContent = `Current PIN for ${activeProfile.name}`;
+      if (e.status === 429) $('pinErr').textContent = `Too many attempts — try again in ${Math.ceil(e.retry_after || 0)}s`;
+      else $('pinErr').textContent = 'Failed: ' + e.message;
     }
   }
 }
