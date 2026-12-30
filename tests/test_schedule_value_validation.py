@@ -67,7 +67,9 @@ def test_bad_stored_schedule_marked_invalid_and_not_retried(ctrl, fake, monkeypa
         await ctrl.scheduler_tick()
         await ctrl.scheduler_tick()
         async with http_client(ctrl) as http:
-            r = await http.get("/api/schedules")
+            r = await http.post("/api/unlock", json={"profile": "joe"})
+            headers = {"X-Lampyrid-Token": (await r.json())["token"]}
+            r = await http.get("/api/schedules", headers=headers)
             data = await r.json()
             by_id = {s["id"]: s for s in data["schedules"]}
             assert by_id["badmin"].get("invalid"), "bad stored schedule not marked invalid"

@@ -1416,6 +1416,9 @@ def make_app(ctrl: Controller) -> web.Application:
             ip = None
         if remote not in ("127.0.0.1", "::1") and (ip is None or not any(ip in n for n in ctrl.allow_nets)):
             return web.Response(status=403, text="local network only")
+        if request.path.startswith("/api/") and request.path not in ("/api/unlock", "/api/public"):
+            if not ctrl.token_profile(request):
+                return web.json_response({"ok": False, "error": "locked"}, status=401)
         try:
             return await handler(request)
         except web.HTTPException:
@@ -1430,12 +1433,17 @@ def make_app(ctrl: Controller) -> web.Application:
     async def index(_req):
         return web.FileResponse(STATIC / "index.html")
 
+    async def api_public(_req):
+        """Only what the profile picker needs; no login required."""
+        return web.json_response({"ok": True, "profiles": [
+            {"id": p["id"], "name": p["name"], "color": p.get("color", "#94a3b8"),
+             "requires_pin": bool(p.get("pin_hash")), "restricted": bool(p.get("restricted"))}
+            for p in ctrl.profiles]})
+
     async def api_state(_req):
         ctrl.reload_if_changed()
         return web.json_response({
-            "bulbs": [{"name": n, "address": ctrl.addresses.get(n),
-                       "ble_address": ctrl.bulbs[n], "state": ctrl.state[n]}
-                      for n in ctrl.bulbs],
+            "bulbs": [{"name": n, "state": ctrl.state[n]} for n in ctrl.bulbs],
             "profiles": [_profile_public(p) for p in ctrl.profiles],
             "guest_access": ctrl.guest_access(),
             "colors": ctrl.colors(),
@@ -1605,7 +1613,12 @@ def make_app(ctrl: Controller) -> web.Application:
         return web.json_response({"ok": True, "state": ctrl.state})
 
     # ---- schedules -----------------------------------------------------
-    async def api_schedules(_req):
+    async def api_schedules(req):
+        p = ctrl.token_profile(req)
+        if not p:
+            return web.json_response({"ok": False, "error": "locked"}, status=401)
+        if p.get("restricted"):
+            return web.json_response({"ok": False, "error": "not allowed"}, status=403)
         scheds = ctrl.schedules
         profs = {p["id"]: p for p in ctrl.profiles}
         resolved = {s["id"]: ctrl.resolved_week_info(s) for s in scheds}
@@ -1857,6 +1870,7 @@ def make_app(ctrl: Controller) -> web.Application:
     app.router.add_post("/api/colors/save", api_color_save)
     app.router.add_post("/api/colors/delete", api_color_delete)
     app.router.add_get("/api/state", api_state)
+    app.router.add_get("/api/public", api_public)
     app.router.add_post("/api/unlock", api_unlock)
     app.router.add_post("/api/command", api_command)
     app.router.add_get("/api/presets", api_presets)

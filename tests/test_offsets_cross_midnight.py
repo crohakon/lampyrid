@@ -82,7 +82,9 @@ def test_api_resolved_marks_next_day(ctrl, monkeypatch):
 
     async def go():
         async with http_client(ctrl) as http:
-            r = await http.get("/api/schedules")
+            r = await http.post("/api/unlock", json={"profile": "joe"})
+            headers = {"X-Lampyrid-Token": (await r.json())["token"]}
+            r = await http.get("/api/schedules", headers=headers)
             body = await r.json()
             entry = body["resolved"]["late"][0]
             assert entry is not None

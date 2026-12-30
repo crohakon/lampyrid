@@ -638,25 +638,36 @@ function setProfileChip() {
   $('profileDot').style.background = activeProfile.color || '#888';
 }
 
+async function loadPublic() {
+  const j = await api('GET', '/api/public');
+  profiles = j.profiles || [];
+}
 async function refresh() {
+  if (!token) { await loadPublic(); return; }
   try {
-    const j = await api('GET', '/api/state');
+    const j = await api('GET', '/api/state', null, true);
     profiles = j.profiles;
     guestAccess = j.guest_access || { allow_all: true, bulbs: [], groups: [] };
     colors = j.colors || [];
     layout = j.layout || { groups: [], ungrouped: [] };
     bulbMeta = {}; state = {};
-    j.bulbs.forEach(b => { bulbMeta[b.name] = { address: b.address }; state[b.name] = b.state; });
+    j.bulbs.forEach(b => { bulbMeta[b.name] = {}; state[b.name] = b.state; });
     renderBulbs();
     renderGroups();
     renderSwatchRows();
     if (activeProfile && activeProfile.restricted) renderGuestView();
     setStatus(j.connected, j.last_error);
-    if (token) {
+    if (activeProfile && activeProfile.restricted) {
+      try {
+        const pr = await api('GET', '/api/presets', null, true);
+        presets = pr.presets || []; schedules = []; resolved = {}; conflicts = [];
+        renderPresets(); renderGuestPresets(); renderGuestView();
+      } catch (e) { if (e.locked) clearAuth(); }
+    } else if (activeProfile) {
       try {
         const [pr, sc] = await Promise.all([
           api('GET', '/api/presets', null, true),
-          api('GET', '/api/schedules', null, false),
+          api('GET', '/api/schedules', null, true),
         ]);
         presets = pr.presets || [];
         schedules = sc.schedules || []; resolved = sc.resolved || {}; conflicts = sc.conflicts || [];
@@ -665,7 +676,10 @@ async function refresh() {
         if (e.locked) { clearAuth(); }
       }
     }
-  } catch (e) { setStatus(false, true); }
+  } catch (e) {
+    if (e.locked) { clearAuth(); return; }
+    setStatus(false, true);
+  }
 }
 
 // ===================== profiles / PIN =====================
@@ -1699,15 +1713,14 @@ $('schedSave').addEventListener('click', async () => {
 
 // ===================== boot =====================
 async function boot() {
-  await refresh();
+  try { await loadPublic(); } catch (e) {}
   const sid = sessionStorage.getItem('lampyrid-profile');
-  if (token && sid && profiles.find(p => p.id === sid)) {
-    activeProfile = profiles.find(p => p.id === sid);
+  const prof = (token && sid) ? profiles.find(p => p.id === sid) : null;
+  if (prof) {
+    activeProfile = prof;
     document.body.classList.toggle('guest', !!activeProfile.restricted);
     setProfileChip();
     $('guestPanel').style.display = activeProfile.restricted ? '' : 'none';
-    try { const pr = await api('GET', '/api/presets', null, true); presets = pr.presets || []; renderPresets(); if (activeProfile.restricted) { renderGuestPresets(); renderGuestView(); } }
-    catch (e) { if (e.locked) clearAuth(); }
     await refresh();
   } else {
     clearAuth();

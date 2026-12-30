@@ -45,7 +45,9 @@ def test_schedules_api_survives_invalid_schedule(ctrl):
 
     async def go():
         async with http_client(ctrl) as http:
-            r = await http.get("/api/schedules")
+            r = await http.post("/api/unlock", json={"profile": "joe"})
+            headers = {"X-Lampyrid-Token": (await r.json())["token"]}
+            r = await http.get("/api/schedules", headers=headers)
             assert r.status == 200
             body = await r.json()
             by_id = {s["id"]: s for s in body["schedules"]}
@@ -68,7 +70,7 @@ def test_invalid_schedule_can_be_edited(ctrl):
                 "time": {"kind": "clock", "time": "10:15"}, "target": "office",
                 "action": {"kind": "off"}})
             assert r.status == 200, await r.text()
-            r = await http.get("/api/schedules")
+            r = await http.get("/api/schedules", headers=headers)
             by_id = {s["id"]: s for s in (await r.json())["schedules"]}
             assert not by_id["bad"].get("invalid")
             assert by_id["bad"]["name"] == "Fixed"
@@ -85,7 +87,7 @@ def test_invalid_schedule_can_be_deleted(ctrl):
             r = await http.post("/api/schedules/delete", headers=headers,
                                 json={"id": "bad"})
             assert r.status == 200
-            r = await http.get("/api/schedules")
+            r = await http.get("/api/schedules", headers=headers)
             ids = {s["id"] for s in (await r.json())["schedules"]}
             assert ids == {"good"}
     run(go())
