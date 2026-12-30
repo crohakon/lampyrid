@@ -76,13 +76,28 @@ def log(*a):
         pass
 
 
-def svc(action):
+def _svc_env():
     env = dict(os.environ)
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={env['XDG_RUNTIME_DIR']}/bus")
+    return env
+
+
+def svc_is_active():
+    """True if lampyrid-web.service is currently running for this user."""
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-active", "lampyrid-web.service"],
+                           env=_svc_env(), timeout=20, check=False,
+                           capture_output=True, text=True)
+        return r.returncode == 0 and r.stdout.strip() == "active"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def svc(action):
     try:
         subprocess.run(["systemctl", "--user", action, "lampyrid-web.service"],
-                       env=env, timeout=20, check=False,
+                       env=_svc_env(), timeout=20, check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:  # noqa: BLE001
         log("  (service", action, "failed:", e, ")")
@@ -393,7 +408,9 @@ async def main():
     check_credentials(cfg)
     log("=== provisioning run started", "(scan only)" if args.scan else "")
 
-    svc("stop")
+    was_active = svc_is_active()
+    if was_active:
+        svc("stop")
     try:
         log("scanning for unprovisioned bulbs (9 s)...")
         cands, ignored = await scan_bulbs(cfg)
@@ -433,8 +450,11 @@ async def main():
         else:
             log("\nno bulbs were added.")
     finally:
-        svc("start")
-        log("lampyrid-web service restarted (phone browsers need the PIN again)")
+        if was_active:
+            svc("start")
+            log("lampyrid-web service restarted (phone browsers need the PIN again)")
+        else:
+            log("lampyrid-web service was not running; left stopped")
 
 
 if __name__ == "__main__":
