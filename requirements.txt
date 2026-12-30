@@ -1,4 +1,5 @@
 aiohttp>=3.9
 bleak>=3.0
 astral>=3.2
-cync-lan>=0.17.1
+# pinned: provision.py uses private helpers from cync_lan.ble_provision/_mesh
+cync-lan==0.17.1
