@@ -38,6 +38,7 @@ COLORS_FILE = CONF_DIR / "colors.json"
 STATE_FILE = CONF_DIR / "state.json"
 GROUPS_FILE = CONF_DIR / "groups.json"
 SAVED_BRIGHTNESS_FILE = CONF_DIR / "saved_brightness.json"  # fade-off memory
+FADE_STATE_FILE = CONF_DIR / "fade_state.json"            # fade-offs in progress
 FIRED_FILE = CONF_DIR / "fired.json"   # schedules that already ran (survives restart)
 STATIC = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8765
@@ -212,6 +213,7 @@ class Controller:
         self._last_change = {}    # bulb -> (monotonic time, source of last command)
         self._failed_retries = {}  # fired key -> {"at": monotonic, "bulbs": set}
         self.saved_brightness = self._load_saved_brightness()  # bulb -> brightness before a fade-off
+        self._fade_ends = self._load_fade_ends()  # bulb -> fade-off end iso
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
@@ -280,6 +282,76 @@ class Controller:
             _write_json(SAVED_BRIGHTNESS_FILE, self.saved_brightness)
         except Exception as e:  # noqa: BLE001
             log.warning("saved brightness save failed: %s", e)
+
+    # ---- fade-offs in progress (persisted so a restart can resume them) --
+    def _load_fade_ends(self):
+        raw = _read_json(FADE_STATE_FILE, {})
+        out = {}
+        for k, v in raw.items() if isinstance(raw, dict) else []:
+            if not isinstance(v, str):
+                continue
+            try:
+                datetime.fromisoformat(v)
+            except ValueError:
+                continue
+            out[str(k)] = v
+        return out
+
+    def _save_fade_ends(self):
+        try:
+            _write_json(FADE_STATE_FILE, self._fade_ends)
+        except Exception as e:  # noqa: BLE001
+            log.warning("fade state save failed: %s", e)
+
+    def _clear_fade_end(self, bulb):
+        if self._fade_ends.pop(bulb, None) is not None:
+            self._save_fade_ends()
+
+    async def resume_fades(self):
+        """Startup: continue, finish or discard fade-offs saved before a restart."""
+        if not self._fade_ends:
+            return
+        now = datetime.now(self.tz)
+        for bulb, iso in list(self._fade_ends.items()):
+            if bulb not in self.bulbs:
+                self._clear_fade_end(bulb)
+                continue
+            try:
+                end = datetime.fromisoformat(iso)
+            except ValueError:
+                self._clear_fade_end(bulb)
+                continue
+            if end.tzinfo is None:
+                end = end.replace(tzinfo=self.tz)
+            elapsed = (now.astimezone(timezone.utc)
+                       - end.astimezone(timezone.utc)).total_seconds()
+            if elapsed < 0:
+                st = self.state.get(bulb, {})
+                if not st.get("on", True):
+                    self._clear_fade_end(bulb)
+                    continue
+                remaining_min = (-elapsed) / 60.0
+                cur = int(st.get("brightness", 100))
+                self.saved_brightness.setdefault(bulb, cur)
+                self._save_saved_brightness()
+                self.start_ramp(bulb, max(1, cur), 1, remaining_min, then_off=True)
+                log.info("resuming fade-off for %s (%ds left)", bulb, int(-elapsed))
+            elif elapsed < OFF_RETRY_WINDOW:
+                log.info("fade-off for %s ended %ds ago; sending off", bulb, int(elapsed))
+                try:
+                    await self._send(bulb, "off", None)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("resume off for %s failed: %s", bulb, e)
+                    continue
+                b = self.saved_brightness.get(bulb)
+                if b is not None:
+                    self.state[bulb]["brightness"] = int(b)
+                    self._save_state()
+                self._clear_fade_end(bulb)
+            else:
+                log.warning("discarding stale fade-off for %s (ended %ds ago)",
+                            bulb, int(elapsed))
+                self._clear_fade_end(bulb)
 
     def _save_fired(self):
         now = datetime.now(self.tz)
@@ -600,6 +672,9 @@ class Controller:
                 t = self.ramps.pop(k, None)
                 if t:
                     t.cancel()
+                self._clear_fade_end(k)
+            self._fade_ends.clear()
+            self._save_fade_ends()
             return
         keys = [k for k in self.ramps if k in (bulb, "all")]
         for k in keys:
@@ -610,11 +685,13 @@ class Controller:
                 # A whole-house fade: drop just this bulb from it so the
                 # remaining bulbs still finish (including the final off).
                 t._ramp_exclude.add(bulb)
+                self._clear_fade_end(bulb)
                 remaining = [b for b in self.bulbs if b not in t._ramp_exclude]
                 if remaining:
                     continue
             self.ramps.pop(k, None)
             t.cancel()
+            self._clear_fade_end(k)
 
     def start_ramp(self, bulb: str, start: int, end: int, minutes: float, then_off: bool = False):
         self.cancel_ramps(bulb)
@@ -699,6 +776,7 @@ class Controller:
                         restored = True
                 if restored:
                     self._save_state()
+                self._clear_fade_end(bulb)
         except asyncio.CancelledError:
             pass
         except Exception as e:  # noqa: BLE001
@@ -985,7 +1063,10 @@ class Controller:
                     # setdefault: a new fade-off started mid-fade must keep
                     # the brightness remembered from before the first fade.
                     self.saved_brightness.setdefault(b, int(cur))
+                    end_dt = datetime.now(self.tz) + timedelta(minutes=ramp)
                     self.start_ramp(b, max(1, int(cur)), 1, ramp, then_off=True)
+                    self._fade_ends[b] = end_dt.isoformat()
+                    self._save_fade_ends()
                 if bulbs:
                     self._save_saved_brightness()
             else:
@@ -1527,6 +1608,7 @@ def main():
                 print("warmup failed:", e, file=__import__("sys").stderr)
 
         loop.create_task(_warm())
+        loop.create_task(ctrl.resume_fades())
         loop.create_task(ctrl.scheduler_loop())
 
     app.on_startup.append(_background)
