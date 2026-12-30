@@ -58,7 +58,7 @@ mesh's addresses.
 1. **Back up** `~/.config/lampyrid/bulbs.json` (and note every bulb's label,
    MAC and mesh address).
 2. Isolate: power off (wall switch) every bulb except one known spare (e.g.
-   `spare_bedroom`, address 4) and the bulb to be named. Keep them in one
+   `spare`, address 4) and the bulb to be named. Keep them in one
    room. Note the spare's current colour.
 3. **Colour probe first (no address writes):** connect to the unaddressed
    bulb and send `set_rgb(0x0000, 255, 0, 0)` (what `paint()` does).
