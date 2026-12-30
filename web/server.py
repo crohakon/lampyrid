@@ -222,6 +222,10 @@ def _parse_minutes(hhmm: str) -> int:
     return h * 60 + m
 
 
+def _is_whole(v, lo, hi) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
 class Controller:
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -1073,7 +1077,7 @@ class Controller:
         log.warning("schedule %s has an invalid time: %s", sid, err)
 
     def schedule_error(self, sc):
-        """Human-readable problem with a stored schedule's time, or None."""
+        """Human-readable problem with a stored schedule (time or action), or None."""
         t = sc.get("time")
         if not isinstance(t, dict):
             return "missing time"
@@ -1083,16 +1087,35 @@ class Controller:
                 _parse_minutes(t.get("time", "00:00"))
             except Exception as e:  # noqa: BLE001
                 return str(e)
-            return None
-        if kind in ("sunrise", "sunset"):
+        elif kind in ("sunrise", "sunset"):
             try:
                 offset = int(t.get("offset", 0))
             except (TypeError, ValueError):
                 return "bad offset"
             if not -180 <= offset <= 180:
                 return "offset out of range"
-            return None
-        return f"bad time kind {kind!r}"
+        else:
+            return f"bad time kind {kind!r}"
+        act = sc.get("action")
+        if not isinstance(act, dict):
+            return "missing action"
+        ak = act.get("kind")
+        if ak == "on":
+            if not _is_whole(act.get("brightness", 100), 0, 100):
+                return "brightness must be a whole number 0 to 100"
+            if not _is_whole(act.get("temp", 50), 0, 100):
+                return "temp must be a whole number 0 to 100"
+            mode = act.get("mode", "white")
+            if mode not in ("white", "color"):
+                return f"bad mode {mode!r}"
+            if mode == "color":
+                rgb = act.get("rgb")
+                if not (isinstance(rgb, (list, tuple)) and len(rgb) == 3
+                        and all(_is_whole(x, 0, 255) for x in rgb)):
+                    return "colour must be three whole numbers 0 to 255"
+        elif ak not in ("off", "preset"):
+            return f"bad action kind {ak!r}"
+        return None
 
     def resolve_time(self, sc, d: date):
         """Full aware datetime for a schedule whose base day is `d`.
@@ -1636,12 +1659,22 @@ def make_app(ctrl: Controller) -> web.Application:
             act = body.get("action") or {}
             ak = act.get("kind")
             if ak == "on":
-                action = {"kind": "on",
-                          "brightness": max(1, min(100, int(act.get("brightness", 100)))),
-                          "mode": act.get("mode", "white"),
-                          "temp": int(act.get("temp", 50))}
-                if action["mode"] == "color":
-                    action["rgb"] = [int(x) for x in act.get("rgb", [255, 0, 0])][:3]
+                bri = act.get("brightness", 100)
+                temp = act.get("temp", 50)
+                mode = act.get("mode", "white")
+                if not _is_whole(bri, 0, 100):
+                    raise ValueError("brightness must be a whole number 0 to 100")
+                if not _is_whole(temp, 0, 100):
+                    raise ValueError("temp must be a whole number 0 to 100")
+                if mode not in ("white", "color"):
+                    raise ValueError("bad mode")
+                action = {"kind": "on", "brightness": bri, "mode": mode, "temp": temp}
+                if mode == "color":
+                    rgb = act.get("rgb", [255, 0, 0])
+                    if not (isinstance(rgb, (list, tuple)) and len(rgb) == 3
+                            and all(_is_whole(x, 0, 255) for x in rgb)):
+                        raise ValueError("colour must be three whole numbers 0 to 255")
+                    action["rgb"] = list(rgb)
             elif ak == "off":
                 action = {"kind": "off"}
             elif ak == "preset":
