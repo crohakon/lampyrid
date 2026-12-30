@@ -126,3 +126,38 @@ def test_refusal_leaves_existing_file_byte_identical(tmp_path):
     assert r.returncode != 0
     assert path.read_bytes() == original
     assert [f.name for f in tmp_path.iterdir()] == ["profiles.json"]
+
+
+def test_unrestricted_removes_restriction(tmp_path):
+    r = run_script(tmp_path, "--id", "guest", "--name", "Guest", "--restricted")
+    assert r.returncode == 0, r.stderr
+    r = run_script(tmp_path, "--id", "guest", "--unrestricted", "--pin", "1234")
+    assert r.returncode == 0, r.stderr
+    p = read_profiles(tmp_path)["profiles"][0]
+    assert p["restricted"] is False
+    assert p.get("pin_hash")
+
+
+def test_unrestricted_without_pin_is_refused(tmp_path):
+    r = run_script(tmp_path, "--id", "guest", "--name", "Guest", "--restricted")
+    assert r.returncode == 0, r.stderr
+    before = (tmp_path / "profiles.json").read_bytes()
+    r = run_script(tmp_path, "--id", "guest", "--unrestricted")
+    assert r.returncode != 0, "a normal profile without a PIN was accepted"
+    assert (tmp_path / "profiles.json").read_bytes() == before
+    assert read_profiles(tmp_path)["profiles"][0]["restricted"] is True
+
+
+def test_restricted_and_unrestricted_cannot_be_combined(tmp_path):
+    r = run_script(tmp_path, "--id", "guest", "--name", "Guest",
+                   "--restricted", "--unrestricted", "--pin", "1234")
+    assert r.returncode != 0
+    assert not (tmp_path / "profiles.json").exists()
+
+
+def test_new_unrestricted_profile_with_pin_works(tmp_path):
+    r = run_script(tmp_path, "--id", "joe", "--name", "Joe",
+                   "--unrestricted", "--pin", "1234")
+    assert r.returncode == 0, r.stderr
+    p = read_profiles(tmp_path)["profiles"][0]
+    assert p["restricted"] is False and p.get("pin_hash")

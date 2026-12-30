@@ -51,10 +51,14 @@ def main():
     ap.add_argument("--colour", "--color", dest="colour", help="accent colour")
     ap.add_argument("--restricted", action="store_true", default=None,
                     help="guest-style profile (limited by guest access settings)")
+    ap.add_argument("--unrestricted", action="store_true", default=None,
+                    help="normal (non-guest) profile")
     a = ap.parse_args()
 
     if a.pin and a.remove_pin:
         ap.error("--pin and --remove-pin cannot be combined")
+    if a.restricted and a.unrestricted:
+        ap.error("--restricted and --unrestricted cannot be combined")
 
     doc = json.loads(FILE.read_text()) if FILE.exists() else json.loads(json.dumps(DEFAULT_DOC))
     doc.setdefault("guest_access", {"allow_all": True, "bulbs": [], "groups": []})
@@ -75,6 +79,8 @@ def main():
             prof["color"] = a.colour
         if a.restricted is not None:
             prof["restricted"] = True
+        if a.unrestricted is not None:
+            prof["restricted"] = False
         prof.setdefault("presets", [])
 
     if a.pin:
