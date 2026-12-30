@@ -37,6 +37,7 @@ SCHEDULES_FILE = CONF_DIR / "schedules.json"
 COLORS_FILE = CONF_DIR / "colors.json"
 STATE_FILE = CONF_DIR / "state.json"
 GROUPS_FILE = CONF_DIR / "groups.json"
+SAVED_BRIGHTNESS_FILE = CONF_DIR / "saved_brightness.json"  # fade-off memory
 FIRED_FILE = CONF_DIR / "fired.json"   # schedules that already ran (survives restart)
 STATIC = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8765
@@ -199,7 +200,7 @@ class Controller:
         self._unlock_lock = asyncio.Lock()
         self._last_change = {}    # bulb -> (monotonic time, source of last command)
         self._failed_retries = {}  # fired key -> {"at": monotonic, "bulbs": set}
-        self.saved_brightness = {}  # bulb -> brightness before a fade-off
+        self.saved_brightness = self._load_saved_brightness()  # bulb -> brightness before a fade-off
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
@@ -252,6 +253,22 @@ class Controller:
             if self._fired_in_window(iso, now):
                 out.add((sid, iso))
         return out
+
+    def _load_saved_brightness(self):
+        raw = _read_json(SAVED_BRIGHTNESS_FILE, {})
+        out = {}
+        for k, v in raw.items() if isinstance(raw, dict) else []:
+            try:
+                out[str(k)] = max(0, min(100, int(v)))
+            except (TypeError, ValueError):
+                pass
+        return out
+
+    def _save_saved_brightness(self):
+        try:
+            _write_json(SAVED_BRIGHTNESS_FILE, self.saved_brightness)
+        except Exception as e:  # noqa: BLE001
+            log.warning("saved brightness save failed: %s", e)
 
     def _save_fired(self):
         now = datetime.now(self.tz)
@@ -552,6 +569,8 @@ class Controller:
                         for n, b in restore:
                             self.saved_brightness.pop(n, None)
                             self.state[n]["brightness"] = int(b)
+                        if restore:
+                            self._save_saved_brightness()
                     self._save_state()
                     self.last_error = None
                     return
@@ -658,6 +677,7 @@ class Controller:
                 self._note_change([name], "manual")
                 if action in ("bright", "temp", "rgb"):
                     self.saved_brightness.pop(name, None)
+                    self._save_saved_brightness()
             return
         self.cancel_ramps(bulb)
         await self._send(bulb, action, value)
@@ -665,6 +685,7 @@ class Controller:
         if action in ("bright", "temp", "rgb"):
             for b in self._bulbs_for(bulb):
                 self.saved_brightness.pop(b, None)
+            self._save_saved_brightness()
 
     def _bulbs_for(self, target):
         """Bulb names a command target ('all' | bulb | 'group:<id>') touches."""
@@ -705,6 +726,7 @@ class Controller:
                 continue
             self.cancel_ramps(name)
             self.saved_brightness.pop(name, None)
+            self._save_saved_brightness()
             if not st.get("on", True):
                 await self._send(name, "off", None)
                 continue
@@ -876,6 +898,8 @@ class Controller:
                     cur = self.state[b]["brightness"]
                     self.saved_brightness[b] = int(cur)
                     self.start_ramp(b, max(1, int(cur)), 1, ramp, then_off=True)
+                if bulbs:
+                    self._save_saved_brightness()
             else:
                 await self._send(name, "off", None)
         elif kind == "on":
