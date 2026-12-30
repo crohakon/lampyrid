@@ -58,6 +58,7 @@ OFF_RETRY_SECONDS = 5.0     # wait between retries of a failed final fade-off
 OFF_RETRY_WINDOW = 300.0    # keep retrying a failed final off for up to 5 minutes
 
 log = logging.getLogger("lampyrid")
+_damaged_logged = {}   # data file path -> signature of the last damage logged
 
 
 # --------------------------------------------------------------------------
@@ -151,11 +152,21 @@ def _read_json(path: Path, default, rebuildable=False):
     damaged file is kept and _write_json refuses to overwrite it.
     """
     try:
-        return json.loads(path.read_text())
+        data = json.loads(path.read_text())
+        _damaged_logged.pop(str(path), None)
+        return data
     except FileNotFoundError:
+        _damaged_logged.pop(str(path), None)
         return default
     except Exception as e:  # noqa: BLE001
-        log.error("data file %s is damaged (%s); keeping it and using defaults", path, e)
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            raw = b""
+        sig = (len(raw), raw[:200], raw[-200:], str(e))
+        if _damaged_logged.get(str(path)) != sig:
+            _damaged_logged[str(path)] = sig
+            log.error("data file %s is damaged (%s); keeping it and using defaults", path, e)
         if rebuildable:
             dmg = path.with_name(path.name + ".damaged")
             try:
@@ -1061,15 +1072,17 @@ class Controller:
         if err:
             self._log_invalid_schedule(sc, err)
             return None
-        self._invalid_log.pop(sc.get("id"), None)
         t = sc["time"]
         kind = t.get("kind", "clock")
         if kind == "clock":
+            self._invalid_log.pop(sc.get("id"), None)
             minute = _parse_minutes(t.get("time", "00:00"))
             return datetime.combine(d, dtime(minute // 60, minute % 60), tzinfo=self.tz)
         if self.loc is None:
-            log.warning("solar schedule needs 'location' in bulbs.json")
+            self._log_invalid_schedule(
+                sc, "sunrise/sunset schedule needs 'location' in bulbs.json")
             return None
+        self._invalid_log.pop(sc.get("id"), None)
         try:
             s = astral_sun(self.loc.observer, date=d, tzinfo=self.tz)
             base = s["sunrise"] if kind == "sunrise" else s["sunset"]
