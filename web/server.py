@@ -743,14 +743,15 @@ class Controller:
     async def connected(self) -> bool:
         return bool(self._client is not None and self._client.is_connected and self._session is not None)
 
+    @staticmethod
+    def _addr_int(addr):
+        """Mesh address as an int in 1-254, or None if missing/invalid."""
+        if isinstance(addr, bool) or not isinstance(addr, int):
+            return None
+        return addr if 1 <= addr <= 254 else None
+
     def _address_ok(self, bulb) -> bool:
-        addr = self.addresses.get(bulb)
-        if isinstance(addr, bool) or addr is None:
-            return False
-        try:
-            return int(addr) > 0
-        except (TypeError, ValueError):
-            return False
+        return self._addr_int(self.addresses.get(bulb)) is not None
 
     def _skip_bad_address(self, bulb) -> bool:
         """True if the bulb must be skipped for a missing/invalid mesh address.
@@ -774,10 +775,10 @@ class Controller:
         addr = self.addresses.get(bulb)
         if addr is None:
             raise ValueError(f"bulb {bulb!r} has no mesh address configured")
-        try:
-            return int(addr)
-        except (TypeError, ValueError):
-            raise ValueError(f"bulb {bulb!r} has an invalid mesh address {addr!r}")
+        val = self._addr_int(addr)
+        if val is None:
+            raise ValueError(f"bulb {bulb!r} has an invalid mesh address {addr!r} (must be 1-254)")
+        return val
 
     async def _send(self, bulb, action, value, guard=None):
         """Low-level: send one command (lock, connect, retry) and track state.

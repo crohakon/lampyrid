@@ -61,7 +61,7 @@ Fields in `bulbs.json`:
 - `bulbs` — `{name: BLE MAC}`; `mesh_addresses` — `{name: 1..254}`.
 - `web.port` — HTTP port (default 8765).
 - `web.allow_net` — one CIDR or a list of CIDRs allowed to reach the app. Default when omitted: only private/loopback ranges (10/8, 172.16/12, 192.168/16, 127/8, ::1/128, fc00::/7).
-- `mesh_addresses` must hold a whole number 1–65534 for every named bulb; a missing or invalid address is reported and the command is refused (never treated as address 0).
+- `mesh_addresses` must hold a whole number 1–254 for every named bulb; a missing or invalid address is reported and the command is refused (never treated as address 0).
 - `location` — optional; `name`, `region`, `timezone`, `latitude`, `longitude`. Needed only for sunrise/sunset schedules (astral). Omit it and clock schedules still work; the system timezone is used.
 
 The web app hot-reloads `bulbs.json` when it changes (new/renamed bulbs appear without a restart).
