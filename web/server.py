@@ -1036,8 +1036,12 @@ class Controller:
         else:
             for b in touched:
                 self.cancel_ramps(b)
-        guard = self._change_guard(accepted, action)
+        if bulb == "all":
+            guard = lambda _b: not self._any_superseded(touched, accepted, action)
+        else:
+            guard = self._change_guard(accepted, action)
         sent = []
+        superseded = False
         if isinstance(bulb, str) and bulb.startswith("group:"):
             for name in touched:
                 if name not in self.bulbs:
@@ -1048,14 +1052,20 @@ class Controller:
                     await self._send(name, action, value, guard=guard)
                     sent.append(name)
                 except Superseded:
+                    superseded = True
                     log.info("group command skipped %s: newer command", name)
         else:
-            await self._send(bulb, action, value, guard=guard)
-            sent = touched
+            try:
+                await self._send(bulb, action, value, guard=guard)
+                sent = touched
+            except Superseded:
+                superseded = True
+                log.info("command for %s skipped: newer command", bulb)
         if action in ("bright", "temp", "rgb") and sent:
             for b in sent:
                 self.saved_brightness.pop(b, None)
             self._save_saved_brightness()
+        return {"superseded": superseded}
 
     def _bulbs_for(self, target):
         """Bulb names a command target ('all' | bulb | 'group:<id>') touches."""
@@ -1686,10 +1696,11 @@ def make_app(ctrl: Controller) -> web.Application:
                         return web.json_response({"ok": False, "error": "guest cannot control all lights"}, status=403)
                 elif bulb not in ctrl.guest_allowed_bulbs(ga):
                     return web.json_response({"ok": False, "error": "guest cannot control that bulb"}, status=403)
-            await ctrl.command(bulb, body.get("action", ""), body.get("value"))
+            result = await ctrl.command(bulb, body.get("action", ""), body.get("value"))
         except Exception as e:  # noqa: BLE001
             return web.json_response({"ok": False, "error": str(e)}, status=400)
-        return web.json_response({"ok": True, "state": ctrl.state, "last_error": ctrl.last_error})
+        return web.json_response({"ok": True, "state": ctrl.state, "last_error": ctrl.last_error,
+                                  "superseded": bool(result and result.get("superseded"))})
 
     # ---- presets -------------------------------------------------------
     async def api_presets(req):
