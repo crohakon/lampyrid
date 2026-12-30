@@ -221,6 +221,7 @@ class Controller:
         self._failed_retries = {}  # fired key -> {"at": monotonic, "bulbs": set}
         self.saved_brightness = self._load_saved_brightness()  # bulb -> brightness before a fade-off
         self._fade_ends = self._load_fade_ends()  # bulb -> fade-off end iso
+        self._invalid_log = {}    # schedule id -> signature of the last logged error
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
@@ -882,6 +883,18 @@ class Controller:
     def save_schedules(self, items):
         _write_json(SCHEDULES_FILE, items)
 
+    def _log_invalid_schedule(self, sc, err):
+        """Log an invalid schedule once; again only if its time/error changes."""
+        sid = sc.get("id")
+        try:
+            sig = json.dumps(sc.get("time"), sort_keys=True, default=str) + "|" + err
+        except Exception:  # noqa: BLE001
+            sig = repr(sc.get("time")) + "|" + err
+        if self._invalid_log.get(sid) == sig:
+            return
+        self._invalid_log[sid] = sig
+        log.warning("schedule %s has an invalid time: %s", sid, err)
+
     def schedule_error(self, sc):
         """Human-readable problem with a stored schedule's time, or None."""
         t = sc.get("time")
@@ -913,8 +926,9 @@ class Controller:
         """
         err = self.schedule_error(sc)
         if err:
-            log.warning("schedule %s has an invalid time: %s", sc.get("id"), err)
+            self._log_invalid_schedule(sc, err)
             return None
+        self._invalid_log.pop(sc.get("id"), None)
         t = sc["time"]
         kind = t.get("kind", "clock")
         if kind == "clock":
