@@ -653,7 +653,7 @@ class Controller:
             due_dt = datetime.combine(today, dtime(minute // 60, minute % 60), tzinfo=self.tz)
             delta = (now - due_dt).total_seconds()
             if 0 <= delta <= GRACE_SECONDS:
-                key = (sc["id"], today.isoformat())
+                key = (sc["id"], today.isoformat(), due_dt.strftime("%H:%M"))
                 if key in self.fired:
                     continue
                 due.append((sc, key))
