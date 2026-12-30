@@ -366,15 +366,18 @@ class Controller:
                 log.info("resuming fade-off for %s (%ds left)", bulb, int(-elapsed))
             elif elapsed < OFF_RETRY_WINDOW:
                 log.info("fade-off for %s ended %ds ago; sending off", bulb, int(elapsed))
+                ok = True
                 try:
                     await self._send(bulb, "off", None)
                 except Exception as e:  # noqa: BLE001
-                    log.warning("resume off for %s failed: %s", bulb, e)
-                    continue
-                b = self.saved_brightness.get(bulb)
-                if b is not None:
-                    self.state[bulb]["brightness"] = int(b)
-                    self._save_state()
+                    log.warning("resume off for %s failed: %s; retrying", bulb, e)
+                    await self._retry_final_off([bulb], failed_at=self._started_at)
+                    ok = not self.state.get(bulb, {}).get("on", True)
+                if ok:
+                    b = self.saved_brightness.get(bulb)
+                    if b is not None:
+                        self.state[bulb]["brightness"] = int(b)
+                        self._save_state()
                 self._clear_fade_end(bulb)
             else:
                 log.warning("discarding stale fade-off for %s (ended %ds ago)",
@@ -775,12 +778,13 @@ class Controller:
             return []
         return ["all"] if len(remaining) == len(self.bulbs) else remaining
 
-    async def _retry_final_off(self, pending):
+    async def _retry_final_off(self, pending, failed_at=None):
         """Retry a failed final 'off' for up to OFF_RETRY_WINDOW seconds.
 
-        Stops for any bulb changed by a newer command since the first failure.
+        Stops for any bulb changed by a newer command since the first failure
+        (or since `failed_at` when the caller supplies one).
         """
-        failed_at = time.monotonic()
+        failed_at = time.monotonic() if failed_at is None else failed_at
         remaining = [b for b in pending if b in self.bulbs]
         attempts = max(1, int(OFF_RETRY_WINDOW / OFF_RETRY_SECONDS))
         for _ in range(attempts):
@@ -885,15 +889,19 @@ class Controller:
                 self.cancel_ramps(name)
                 await self._send(name, action, value)
                 self._note_change([name], "manual")
+                self._clear_fade_end(name)
                 if action in ("bright", "temp", "rgb"):
                     self.saved_brightness.pop(name, None)
                     self._save_saved_brightness()
             return
         self.cancel_ramps(bulb)
         await self._send(bulb, action, value)
-        self._note_change(self._bulbs_for(bulb), "manual")
+        touched = self._bulbs_for(bulb)
+        self._note_change(touched, "manual")
+        for b in touched:
+            self._clear_fade_end(b)      # a newer command cancels any saved fade
         if action in ("bright", "temp", "rgb"):
-            for b in self._bulbs_for(bulb):
+            for b in touched:
                 self.saved_brightness.pop(b, None)
             self._save_saved_brightness()
 
