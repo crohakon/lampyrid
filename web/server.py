@@ -259,6 +259,7 @@ class Controller:
         self._lock = asyncio.Lock()
         self._cfg_mtime = self._mtime(CFG)
         self.tokens = {}          # token -> profile id
+        self._token_fp = {}       # token -> profile auth fingerprint at unlock
         self.ramps = {}           # target name ("all" or bulb) -> asyncio.Task
         self.fired = self._load_fired()   # (schedule id, due datetime iso)
         self.pin_limiter = PinLimiter()
@@ -635,14 +636,26 @@ class Controller:
                 return None
         tok = secrets.token_urlsafe(16)
         self.tokens[tok] = profile_id
+        self._token_fp[tok] = self._profile_fp(p)
         return tok
+
+    @staticmethod
+    def _profile_fp(p):
+        """Fingerprint of a profile's auth-relevant fields (PIN hash/salt, restriction)."""
+        return (p.get("pin_hash") or "", p.get("pin_salt") or "", bool(p.get("restricted")))
 
     def token_profile(self, request):
         tok = request.headers.get("X-Lampyrid-Token", "")
         pid = self.tokens.get(tok)
         if not pid:
             return None
-        return self.profile(pid)
+        p = self.profile(pid)
+        if not p or self._token_fp.get(tok) != self._profile_fp(p):
+            # profile removed, or PIN/restriction changed outside the app
+            self.tokens.pop(tok, None)
+            self._token_fp.pop(tok, None)
+            return None
+        return p
 
     # ---- BLE plumbing -------------------------------------------------
     async def _connect(self):
@@ -1859,6 +1872,9 @@ def make_app(ctrl: Controller) -> web.Application:
             for tok, tpid in list(ctrl.tokens.items()):
                 if tpid == pid and tok != cur:
                     ctrl.tokens.pop(tok, None)
+                    ctrl._token_fp.pop(tok, None)
+            if cur in ctrl.tokens:
+                ctrl._token_fp[cur] = ctrl._profile_fp(me)
         return web.json_response({"ok": True})
 
     async def api_colors(_req):
