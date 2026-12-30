@@ -539,9 +539,11 @@ class Controller:
                         await s.set_rgb(target, int(value[0]), int(value[1]), int(value[2]))
                     await asyncio.sleep(0.25)
                     apply_states()
-                    if action == "on":
-                        # turning on after a fade-off: restore the brightness
-                        # remembered before the fade instead of leaving it at 1%
+                    if action in ("on", "temp", "rgb"):
+                        # turning the bulb on (or setting colour / white temp,
+                        # which also lights it) after a fade-off: restore the
+                        # brightness remembered before the fade instead of
+                        # leaving it at 1%
                         names = list(self.bulbs) if bulb == "all" else [bulb]
                         restore = [(n, self.saved_brightness[n]) for n in names
                                    if n in self.saved_brightness]
