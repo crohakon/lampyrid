@@ -88,13 +88,22 @@ class PinLimiter:
         left = e["blocked_until"] - self.clock()
         return int(math.ceil(left)) if left > 0 else 0
 
-    def fail(self, key) -> int:
+    def soonest_retry_after(self) -> int:
+        """Seconds until the earliest active block expires (0 if none)."""
+        now = self.clock()
+        left = [e["blocked_until"] - now for e in self._entries.values()
+                if e["blocked_until"] > now]
+        return int(math.ceil(min(left))) if left else 0
+
+    def fail(self, key):
+        """Record a miss. Returns seconds blocked, or None if the table is full
+        of active blocks (the new key was not tracked)."""
         now = self.clock()
         e = self._entries.get(key)
         if e is None:
             if len(self._entries) >= self.max_entries and not self._prune(now):
                 # Table is full of active blocks: never evict one to make room.
-                return 0
+                return None
             e = self._entries[key] = {"fails": 0, "blocked_until": 0.0, "last": now}
         e["fails"] += 1
         e["last"] = now
@@ -1148,7 +1157,14 @@ def make_app(ctrl: Controller) -> web.Application:
                     headers={"Retry-After": str(wait)})
             token = await asyncio.to_thread(ctrl.unlock, pid, pin)
             if not token:
-                ctrl.pin_limiter.fail(key)
+                if ctrl.pin_limiter.fail(key) is None:
+                    # limiter table is full of active blocks: refuse rather
+                    # than leave this guess uncounted
+                    wait = max(1, ctrl.pin_limiter.soonest_retry_after())
+                    return web.json_response(
+                        {"ok": False, "error": f"too many attempts, try again in {wait}s",
+                         "retry_after": wait}, status=429,
+                        headers={"Retry-After": str(wait)})
                 return web.json_response({"ok": False, "error": "bad PIN"}, status=403)
             ctrl.pin_limiter.success(key)
         p = ctrl.profile(pid)
