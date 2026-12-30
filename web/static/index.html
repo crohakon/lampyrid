@@ -171,6 +171,7 @@
   .daypick .daybtn.on { background: var(--accent-dim); border-color: var(--accent); color: #eafff5; }
   .modal .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
   .pin-dots { text-align: center; font-size: 1.6rem; letter-spacing: .35em; margin: 6px 0 4px; min-height: 2rem; }
+  .pin-hint { text-align: center; color: var(--muted); font-size: .75rem; min-height: .9rem; margin-bottom: 2px; }
   .pin-err { text-align: center; color: var(--danger); font-size: .82rem; min-height: 1.1rem; margin-bottom: 4px; }
   .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .keypad button { font-size: 1.25rem; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card-2); color: var(--text); cursor: pointer; min-height: 52px; }
@@ -283,6 +284,7 @@
   <div class="modal" style="max-width:340px">
     <h3 id="pinTitle">Enter PIN</h3>
     <div class="pin-dots" id="pinDots"></div>
+    <div class="pin-hint" id="pinHint">4 to 8 digits</div>
     <div class="pin-err" id="pinErr"></div>
     <div class="keypad" id="keypad">
       <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
@@ -788,7 +790,7 @@ async function pinStep() {
     }
   }
 }
-function drawPin() { $('pinDots').textContent = '●'.repeat(pinBuf.length) + '○'.repeat(Math.max(0, 8 - pinBuf.length)); }
+function drawPin() { $('pinDots').textContent = '●'.repeat(pinBuf.length); }
 $('keypad').addEventListener('click', ev => {
   const k = ev.target.closest('button')?.dataset.k; if (!k) return;
   if (k === 'cancel') {

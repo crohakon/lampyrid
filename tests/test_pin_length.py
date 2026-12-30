@@ -61,4 +61,4 @@ def test_keypad_has_ok_key_and_no_auto_submit_at_four():
     assert 'data-k="ok"' in html, "keypad has no OK key"
     assert "pinBuf.length === 4" not in html, "keypad still auto-submits at 4 digits"
     assert "pinBuf.length >= 8" in html, "keypad does not allow up to 8 digits"
-    assert "Math.max(0, 8 - pinBuf.length)" in html, "PIN dots still show 4 places"
+    assert "4 to 8 digits" in html, "PIN hint missing"
