@@ -125,6 +125,8 @@ def freeze_clock(monkeypatch, when):
         def now(cls, tz=None):
             if tz is None:
                 return when.replace(tzinfo=None)
+            if tz is when.tzinfo:
+                return when
             return when.astimezone(tz)
 
     monkeypatch.setattr(server, "datetime", Frozen)

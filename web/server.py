@@ -18,7 +18,7 @@ import math
 import os
 import secrets
 import time
-from datetime import date, datetime, time as dtime, timedelta
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -809,7 +809,11 @@ class Controller:
                 due_dt = self.resolve_time(sc, d)
                 if due_dt is None:
                     continue
-                delta = (now - due_dt).total_seconds()
+                # Compare real elapsed time in UTC: subtracting two datetimes
+                # that share a ZoneInfo is wall-clock arithmetic and gets
+                # daylight-saving changes wrong.
+                delta = (now.astimezone(timezone.utc)
+                         - due_dt.astimezone(timezone.utc)).total_seconds()
                 if not (0 <= delta <= GRACE_SECONDS):
                     continue
                 key = (sc["id"], due_dt.isoformat())
