@@ -237,6 +237,7 @@ class Controller:
         self._fade_ends = self._load_fade_ends()  # bulb -> fade-off end iso
         self._invalid_log = {}    # schedule id -> signature of the last logged error
         self._started_at = time.monotonic()  # startup time; newer commands win over resumed fades
+        self._bad_addr_logged = set()  # (bulb, address repr) already warned about
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
@@ -644,6 +645,29 @@ class Controller:
     async def connected(self) -> bool:
         return bool(self._client is not None and self._client.is_connected and self._session is not None)
 
+    def _address_ok(self, bulb) -> bool:
+        addr = self.addresses.get(bulb)
+        if isinstance(addr, bool) or addr is None:
+            return False
+        try:
+            return int(addr) > 0
+        except (TypeError, ValueError):
+            return False
+
+    def _skip_bad_address(self, bulb) -> bool:
+        """True if the bulb must be skipped for a missing/invalid mesh address.
+
+        The problem is logged once per bulb+address value, never repeatedly.
+        """
+        if self._address_ok(bulb):
+            return False
+        key = (bulb, repr(self.addresses.get(bulb)))
+        if key not in self._bad_addr_logged:
+            self._bad_addr_logged.add(key)
+            log.warning("bulb %s has a missing or invalid mesh address (%r); skipping",
+                        bulb, self.addresses.get(bulb))
+        return True
+
     def _target(self, bulb: str) -> int:
         if bulb == "all":
             return 0xFFFF
@@ -773,7 +797,7 @@ class Controller:
         """Targets to send to: 'all' only when no bulb is excluded."""
         if bulb != "all":
             return [bulb] if (bulb in self.bulbs and bulb not in exclude) else []
-        remaining = [b for b in self.bulbs if b not in exclude]
+        remaining = [b for b in self.bulbs if b not in exclude and self._address_ok(b)]
         if not remaining:
             return []
         return ["all"] if len(remaining) == len(self.bulbs) else remaining
@@ -886,6 +910,8 @@ class Controller:
             if not g or not g["bulbs"]:
                 raise ValueError("unknown group")
             for name in g["bulbs"]:
+                if self._skip_bad_address(name):
+                    continue
                 self.cancel_ramps(name)
                 await self._send(name, action, value)
                 self._note_change([name], "manual")
@@ -925,13 +951,17 @@ class Controller:
             pr = self.find_preset(act.get("owner"), act.get("preset_id"))
             if not pr:
                 return []
-            return [b for b in pr.get("bulbs", {}) if b in self.bulbs]
-        return self.target_bulbs(sc.get("target", "all"))
+            return [b for b in pr.get("bulbs", {})
+                    if b in self.bulbs and self._address_ok(b)]
+        return [b for b in self.target_bulbs(sc.get("target", "all"))
+                if self._address_ok(b)]
 
     # ---- preset application -------------------------------------------
     async def apply_bulb_states(self, bulb_states: dict, ramp: float = 0):
         for name, st in bulb_states.items():
             if name not in self.bulbs:
+                continue
+            if self._skip_bad_address(name):
                 continue
             self.cancel_ramps(name)
             if not st.get("on", True):
@@ -1145,12 +1175,13 @@ class Controller:
             members = [target] if target in self.bulbs else []
         if only is not None:
             members = [m for m in members if m in only]
-        if not members:
+        good = [m for m in members if not self._skip_bad_address(m)]
+        if not good:
             return
-        if target == "all" and only is None:
+        if target == "all" and only is None and len(good) == len(members):
             await self._schedule_apply("all", act, ramp)
             return
-        for name in members:
+        for name in good:
             await self._schedule_apply(name, act, ramp)
 
     async def _schedule_apply(self, name, act, ramp):
@@ -1160,7 +1191,7 @@ class Controller:
             self.cancel_ramps(name)
         if kind == "off":
             if ramp > 0:
-                bulbs = self._bulbs_for(name)
+                bulbs = [b for b in self._bulbs_for(name) if not self._skip_bad_address(b)]
                 off_bulbs = [b for b in bulbs if not self.state[b]["on"]]
                 for b in off_bulbs:
                     # Recorded as off: never fade it (brightness steps could
