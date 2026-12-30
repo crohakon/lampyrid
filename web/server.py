@@ -874,36 +874,45 @@ class Controller:
         profs = {p["id"]: p for p in self.profiles}
         today = date.today()
         monday = today - timedelta(days=today.weekday())
-        # Expand every schedule on each selected weekday into a full datetime,
-        # so an event that spills past midnight is compared by real date + time.
-        events = []
-        for i in range(7):
+        # Expand every schedule on its selected weekdays into full datetimes.
+        # Include the following Monday (i = 7) so a Sunday-night event that
+        # spills past midnight can conflict with Monday's schedules.
+        events = []   # (due truncated to minute, base weekday, schedule)
+        for i in range(8):
             base = monday + timedelta(days=i)
+            weekday = i % 7
             for s in scheds:
-                if not s.get("enabled", True) or i not in s.get("days", []):
+                if not s.get("enabled", True) or weekday not in s.get("days", []):
                     continue
                 due = self.resolve_time(s, base)
                 if due is not None:
-                    events.append((due.replace(second=0, microsecond=0), s))
+                    events.append((due.replace(second=0, microsecond=0), weekday, s))
         conflicts = []
-        for idx, (ta, a) in enumerate(events):
-            for tb, b in events[idx + 1:]:
+        seen = set()
+        for idx, (ta, da, a) in enumerate(events):
+            for tb, db, b in events[idx + 1:]:
                 if a["id"] == b["id"] or ta != tb:
                     continue
                 if not self._targets_overlap(a.get("target", "all"), b.get("target", "all")):
                     continue
                 ka, kb = a["action"]["kind"], b["action"]["kind"]
                 note = "on beats off" if {ka, kb} & {"on", "off"} and ka != kb else ""
-                conflicts.append({
-                    "day": ta.weekday(),
-                    "a": {"id": a["id"], "name": a.get("name", ""),
-                          "owner": a.get("owner"),
-                          "color": (profs.get(a.get("owner")) or {}).get("color", "#888")},
-                    "b": {"id": b["id"], "name": b.get("name", ""),
-                          "owner": b.get("owner"),
-                          "color": (profs.get(b.get("owner")) or {}).get("color", "#888")},
-                    "note": note,
-                })
+                # Show the conflict under each schedule's own timeline-dot day.
+                for day in sorted({da, db}):
+                    key = (tuple(sorted((a["id"], b["id"]))), day)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    conflicts.append({
+                        "day": day,
+                        "a": {"id": a["id"], "name": a.get("name", ""),
+                              "owner": a.get("owner"),
+                              "color": (profs.get(a.get("owner")) or {}).get("color", "#888")},
+                        "b": {"id": b["id"], "name": b.get("name", ""),
+                              "owner": b.get("owner"),
+                              "color": (profs.get(b.get("owner")) or {}).get("color", "#888")},
+                        "note": note,
+                    })
         return conflicts
 
     async def execute_schedule(self, sc, only=None):
