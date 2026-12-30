@@ -62,6 +62,16 @@ def test_restore_refuses_when_backup_has_no_bulbs_json(tmp_path):
     assert json.loads((cfg / "bulbs.json").read_text()) == {"current": True}
 
 
+def test_restore_refusal_does_not_close_a_pasted_terminal(tmp_path):
+    cfg = make_config(tmp_path)
+    script = restore_block() + "\necho STILL_OPEN\n"
+    env = {"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+    r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    assert "Refusing" in (r.stdout + r.stderr)
+    assert "STILL_OPEN" in r.stdout, "restore block exited and would close a pasted terminal"
+    assert json.loads((cfg / "bulbs.json").read_text()) == {"current": True}
+
+
 def test_restore_copies_from_valid_backup(tmp_path):
     cfg = make_config(tmp_path)
     backup = tmp_path / "bak"

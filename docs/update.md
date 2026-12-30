@@ -86,9 +86,10 @@ CONFIG_DIR="$HOME/.config/lampyrid"
 BACKUP="$(cat "$HOME/.config/lampyrid-backup-path" 2>/dev/null || true)"
 if [ -z "${BACKUP:-}" ] || [ ! -f "$BACKUP/bulbs.json" ]; then
   echo "Refusing to restore: BACKUP is not set or has no bulbs.json" >&2
-  exit 1
+  false
+else
+  cp -a "$BACKUP"/. "$CONFIG_DIR"/
 fi
-cp -a "$BACKUP"/. "$CONFIG_DIR"/
 ```
 <!-- restore-check:end -->
 
