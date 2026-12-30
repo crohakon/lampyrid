@@ -969,7 +969,9 @@ class Controller:
                     if b in off_bulbs:
                         continue
                     cur = self.state[b]["brightness"]
-                    self.saved_brightness[b] = int(cur)
+                    # setdefault: a new fade-off started mid-fade must keep
+                    # the brightness remembered from before the first fade.
+                    self.saved_brightness.setdefault(b, int(cur))
                     self.start_ramp(b, max(1, int(cur)), 1, ramp, then_off=True)
                 if bulbs:
                     self._save_saved_brightness()
