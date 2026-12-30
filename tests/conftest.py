@@ -32,7 +32,7 @@ from tests.fakes import FakeBLE  # noqa: E402
 BULBS_CFG = {
     "mesh_name": "test-mesh",
     "mesh_password": "test-pass",
-    "ltk": "00112233445566778899aabbccddeeff",
+    "ltk": "aabbccddeeff00112233445566778899",
     "ble_address": "AA:BB:CC:DD:EE:01",
     "bulbs": {"office": "AA:BB:CC:DD:EE:01", "hallway": "AA:BB:CC:DD:EE:02"},
     "mesh_addresses": {"office": 1, "hallway": 2},

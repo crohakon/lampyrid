@@ -50,6 +50,19 @@ COLORS = [
     ("CYAN", (0, 200, 255)), ("PINK", (255, 40, 120)),
 ]
 FRESH_NAMES = {FACTORY_MESH_NAME, "Savant Device", ""}
+EXAMPLE_BLE_ADDRESS = "AA:BB:CC:DD:EE:01"
+EXAMPLE_CREDENTIALS = {"mesh_name": "change-me", "mesh_password": "change-me-too",
+                       "ltk": "00112233445566778899aabbccddeeff"}
+
+
+def check_credentials(cfg):
+    """Refuse to run with the placeholder credentials from examples/bulbs.json."""
+    for key, bad in EXAMPLE_CREDENTIALS.items():
+        val = str(cfg.get(key) or "").strip().lower()
+        if val == bad:
+            raise SystemExit(
+                f"refusing to start: {key} is still the example value ({bad!r}); "
+                "set real mesh credentials in bulbs.json")
 
 
 def log(*a):
@@ -354,6 +367,14 @@ async def provision_one(cfg, b, cname, rgb):
 
     cfg.setdefault("bulbs", {})[name] = mac
     cfg.setdefault("mesh_addresses", {})[name] = addr
+    # drop the placeholder example bulb entry if it is still there
+    for bname, bmac in list(cfg["bulbs"].items()):
+        if bname != name and str(bmac).upper() == EXAMPLE_BLE_ADDRESS:
+            cfg["bulbs"].pop(bname, None)
+            (cfg.get("mesh_addresses") or {}).pop(bname, None)
+    # the gateway bulb must be filled in if missing or still the example value
+    if not cfg.get("ble_address") or str(cfg["ble_address"]).upper() == EXAMPLE_BLE_ADDRESS:
+        cfg["ble_address"] = mac
     save_cfg(cfg)
     log(f"  SAVED: {name} = {mac} address {addr}")
     return name, addr
@@ -369,6 +390,7 @@ async def main():
     if not CFG.exists():
         raise SystemExit(f"config not found: {CFG}")
     cfg = json.loads(CFG.read_text())
+    check_credentials(cfg)
     log("=== provisioning run started", "(scan only)" if args.scan else "")
 
     svc("stop")

@@ -3,12 +3,8 @@
   "mesh_password": "change-me-too",
   "ltk": "00112233445566778899aabbccddeeff",
   "ble_address": "AA:BB:CC:DD:EE:01",
-  "bulbs": {
-    "living_room": "AA:BB:CC:DD:EE:01"
-  },
-  "mesh_addresses": {
-    "living_room": 1
-  },
+  "bulbs": {},
+  "mesh_addresses": {},
   "web": {
     "port": 8765,
     "allow_net": ["192.168.1.0/24"]

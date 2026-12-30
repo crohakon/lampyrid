@@ -54,6 +54,18 @@ PIN_BASE_BLOCK = 30          # seconds blocked after the 5th miss
 PIN_MAX_BLOCK = 900          # 15 minutes cap
 PIN_MAX_ENTRIES = 1024       # bound on the (profile, client) tracking table
 FIRED_RETENTION = 2 * 86400  # seconds a completed schedule run is remembered
+EXAMPLE_CREDENTIALS = {"mesh_name": "change-me", "mesh_password": "change-me-too",
+                       "ltk": "00112233445566778899aabbccddeeff"}
+
+
+def check_mesh_credentials(cfg):
+    """Refuse to start with the placeholder credentials from examples/bulbs.json."""
+    for key, bad in EXAMPLE_CREDENTIALS.items():
+        val = str(cfg.get(key) or "").strip().lower()
+        if val == bad:
+            raise SystemExit(
+                f"refusing to start: {key} is still the example value ({bad!r}); "
+                "set real mesh credentials in bulbs.json")
 OFF_RETRY_SECONDS = 5.0     # wait between retries of a failed final fade-off
 OFF_RETRY_WINDOW = 300.0    # keep retrying a failed final off for up to 5 minutes
 
@@ -1945,6 +1957,7 @@ def main():
     if not CFG.exists():
         raise SystemExit(f"config not found: {CFG} (see examples/bulbs.json)")
     cfg = json.loads(CFG.read_text())
+    check_mesh_credentials(cfg)
     ctrl = Controller(cfg)
     app = make_app(ctrl)
 
