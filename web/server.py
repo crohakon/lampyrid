@@ -37,6 +37,7 @@ SCHEDULES_FILE = CONF_DIR / "schedules.json"
 COLORS_FILE = CONF_DIR / "colors.json"
 STATE_FILE = CONF_DIR / "state.json"
 GROUPS_FILE = CONF_DIR / "groups.json"
+FIRED_FILE = CONF_DIR / "fired.json"   # schedules that already ran (survives restart)
 STATIC = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8765
 # When bulbs.json has no "web": {"allow_net": ...}, only private/loopback ranges
@@ -50,6 +51,7 @@ PIN_MAX_FAILS = 5            # misses before the first block
 PIN_BASE_BLOCK = 30          # seconds blocked after the 5th miss
 PIN_MAX_BLOCK = 900          # 15 minutes cap
 PIN_MAX_ENTRIES = 1024       # bound on the (profile, client) tracking table
+FIRED_RETENTION = 2 * 86400  # seconds a completed schedule run is remembered
 
 log = logging.getLogger("lampyrid")
 
@@ -184,7 +186,7 @@ class Controller:
         self._cfg_mtime = self._mtime(CFG)
         self.tokens = {}          # token -> profile id
         self.ramps = {}           # target name ("all" or bulb) -> asyncio.Task
-        self.fired = set()        # (schedule id, date iso, time)
+        self.fired = self._load_fired()   # (schedule id, due datetime iso)
         self.pin_limiter = PinLimiter()
         self._unlock_lock = asyncio.Lock()
         self._last_change = {}    # bulb -> (monotonic time, source of last command)
@@ -219,6 +221,39 @@ class Controller:
             _write_json(STATE_FILE, self.state)
         except Exception as e:  # noqa: BLE001
             log.warning("state save failed: %s", e)
+
+    # ---- completed schedule runs (persisted so a restart doesn't repeat) --
+    def _fired_in_window(self, iso, now):
+        try:
+            due = datetime.fromisoformat(iso)
+        except (TypeError, ValueError):
+            return False
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=self.tz)
+        delta = (now.astimezone(timezone.utc) - due.astimezone(timezone.utc)).total_seconds()
+        return 0 <= delta <= FIRED_RETENTION
+
+    def _load_fired(self):
+        raw = _read_json(FIRED_FILE, [])
+        now = datetime.now(self.tz)
+        out = set()
+        for item in raw if isinstance(raw, list) else []:
+            if not (isinstance(item, (list, tuple)) and len(item) == 2):
+                continue
+            sid, iso = str(item[0]), str(item[1])
+            if self._fired_in_window(iso, now):
+                out.add((sid, iso))
+        return out
+
+    def _save_fired(self):
+        now = datetime.now(self.tz)
+        keep = [(sid, iso) for sid, iso in list(self.fired)
+                if self._fired_in_window(iso, now)]
+        self.fired = set(keep)
+        try:
+            _write_json(FIRED_FILE, sorted([sid, iso] for sid, iso in keep))
+        except Exception as e:  # noqa: BLE001
+            log.warning("fired save failed: %s", e)
 
     # ---- config hot reload -------------------------------------------
     @staticmethod
@@ -851,6 +886,7 @@ class Controller:
         now = datetime.now(self.tz)
         today = now.date()
         due = []
+        fired_changed = False
         # Check yesterday as well as today: a schedule near midnight (or a
         # sunset offset spilling over) can still be inside the catch-up window.
         for sc in self.schedules:
@@ -878,10 +914,13 @@ class Controller:
                     # bulbs: drop the retry instead of overriding it.
                     log.info("schedule %s retry skipped: superseded", sc.get("id"))
                     self.fired.add(key)
+                    fired_changed = True
                     self._failed_retries.pop(key, None)
                     continue
                 due.append((sc, key))
         if not due:
+            if fired_changed:
+                self._save_fired()
             return
         # on beats off: run offs first, then set-style, then on
         prio = {"off": 0, "preset": 1, "on": 2}
@@ -902,6 +941,9 @@ class Controller:
             self._failed_retries.pop(key, None)
             self._note_change(self._schedule_bulbs(sc), sc.get("id"))
             self.fired.add(key)
+            fired_changed = True
+        if fired_changed:
+            self._save_fired()
 
     async def scheduler_loop(self):
         while True:
