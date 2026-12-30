@@ -87,8 +87,9 @@ class PinLimiter:
         now = self.clock()
         e = self._entries.get(key)
         if e is None:
-            if len(self._entries) >= self.max_entries:
-                self._prune(now)
+            if len(self._entries) >= self.max_entries and not self._prune(now):
+                # Table is full of active blocks: never evict one to make room.
+                return 0
             e = self._entries[key] = {"fails": 0, "blocked_until": 0.0, "last": now}
         e["fails"] += 1
         e["last"] = now
@@ -101,13 +102,22 @@ class PinLimiter:
     def success(self, key):
         self._entries.pop(key, None)
 
-    def _prune(self, now):
+    def _prune(self, now) -> bool:
+        """Make room: drop expired entries, then the oldest unblocked ones.
+
+        Entries that are still blocked are never evicted, so an active block
+        survives the table filling up. Returns False if every entry is blocked.
+        """
         for k in [k for k, e in self._entries.items()
                   if e["blocked_until"] <= now and now - e["last"] > PIN_BASE_BLOCK]:
             self._entries.pop(k, None)
         while len(self._entries) >= self.max_entries:
-            oldest = min(self._entries, key=lambda k: self._entries[k]["last"])
+            free = [k for k, e in self._entries.items() if e["blocked_until"] <= now]
+            if not free:
+                return False
+            oldest = min(free, key=lambda k: self._entries[k]["last"])
             self._entries.pop(oldest, None)
+        return True
 
 
 def _read_json(path: Path, default):
@@ -879,6 +889,10 @@ def make_app(ctrl: Controller) -> web.Application:
         # One unlock attempt at a time so parallel guesses cannot slip past
         # the limit; the slow PIN hash runs in a worker thread.
         async with ctrl._unlock_lock:
+            if ctrl.profile(pid) is None:
+                # Unknown profile names are not tracked: they must not be
+                # able to push real (or blocked) entries out of the table.
+                return web.json_response({"ok": False, "error": "bad PIN"}, status=403)
             wait = ctrl.pin_limiter.retry_after(key)
             if wait:
                 return web.json_response(
