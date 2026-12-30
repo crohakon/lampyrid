@@ -743,15 +743,6 @@ class Controller:
             return [b for b in pr.get("bulbs", {}) if b in self.bulbs]
         return self.target_bulbs(sc.get("target", "all"))
 
-    def _retry_superseded(self, sc, failed):
-        """True if a newer command/schedule touched the same bulbs since the failure."""
-        own = sc.get("id")
-        for b in failed["bulbs"]:
-            lc = self._last_change.get(b)
-            if lc and lc[0] > failed["at"] and lc[1] != own:
-                return True
-        return False
-
     # ---- preset application -------------------------------------------
     async def apply_bulb_states(self, bulb_states: dict, ramp: float = 0):
         for name, st in bulb_states.items():
@@ -888,7 +879,8 @@ class Controller:
                 })
         return conflicts
 
-    async def execute_schedule(self, sc):
+    async def execute_schedule(self, sc, only=None):
+        """Run a schedule. `only` (bulb names) restricts it to those bulbs."""
         target = sc.get("target", "all")
         act = sc.get("action", {})
         kind = act.get("kind")
@@ -899,17 +891,29 @@ class Controller:
             if not pr:
                 log.warning("schedule %s references missing preset", sc.get("id"))
                 return
-            await self.apply_bulb_states(pr.get("bulbs", {}), ramp=ramp)
+            states = pr.get("bulbs", {})
+            if only is not None:
+                states = {k: v for k, v in states.items() if k in only}
+            await self.apply_bulb_states(states, ramp=ramp)
             return
         if isinstance(target, str) and target.startswith("group:"):
             members = self.target_bulbs(target)
             if not members:
                 log.warning("schedule %s: group %s missing or empty", sc.get("id"), target)
                 return
-            for name in members:
-                await self._schedule_apply(name, act, ramp)
+        elif target == "all":
+            members = list(self.bulbs)
+        else:
+            members = [target] if target in self.bulbs else []
+        if only is not None:
+            members = [m for m in members if m in only]
+        if not members:
             return
-        await self._schedule_apply(target, act, ramp)
+        if target == "all" and only is None:
+            await self._schedule_apply("all", act, ramp)
+            return
+        for name in members:
+            await self._schedule_apply(name, act, ramp)
 
     async def _schedule_apply(self, name, act, ramp):
         """Apply an on/off schedule action to one target (a bulb name or 'all')."""
@@ -975,16 +979,27 @@ class Controller:
                 key = (sc["id"], due_dt.isoformat())
                 if key in self.fired:
                     continue
+                only = None
                 failed = self._failed_retries.get(key)
-                if failed is not None and self._retry_superseded(sc, failed):
-                    # A newer schedule or manual command already changed these
-                    # bulbs: drop the retry instead of overriding it.
-                    log.info("schedule %s retry skipped: superseded", sc.get("id"))
-                    self.fired.add(key)
-                    fired_changed = True
-                    self._failed_retries.pop(key, None)
-                    continue
-                due.append((sc, key))
+                if failed is not None:
+                    # Skip only the bulbs changed since the failure by a newer
+                    # schedule or manual command; the rest still get the command.
+                    changed = set()
+                    for b in failed["bulbs"]:
+                        lc = self._last_change.get(b)
+                        if lc and lc[0] > failed["at"] and lc[1] != sc.get("id"):
+                            changed.add(b)
+                    remaining = failed["bulbs"] - changed
+                    if not remaining:
+                        log.info("schedule %s retry skipped: all bulbs superseded",
+                                 sc.get("id"))
+                        self.fired.add(key)
+                        fired_changed = True
+                        self._failed_retries.pop(key, None)
+                        continue
+                    if changed:
+                        only = set(remaining)
+                due.append((sc, key, only))
         if not due:
             if fired_changed:
                 self._save_fired()
@@ -995,18 +1010,20 @@ class Controller:
         mono = time.monotonic()
         for k in [k for k, v in self._failed_retries.items() if mono - v["at"] > GRACE_SECONDS]:
             self._failed_retries.pop(k, None)
-        for sc, key in due:
+        for sc, key, only in due:
             try:
-                await self.execute_schedule(sc)
+                await self.execute_schedule(sc, only=only)
             except Exception as e:  # noqa: BLE001
                 # Bluetooth failure: leave it unfired so a later tick retries
                 # while still inside the catch-up window.
                 log.warning("schedule %s failed: %s", sc.get("id"), e)
-                self._failed_retries[key] = {"at": time.monotonic(),
-                                             "bulbs": set(self._schedule_bulbs(sc))}
+                self._failed_retries[key] = {
+                    "at": time.monotonic(),
+                    "bulbs": set(only) if only is not None else set(self._schedule_bulbs(sc))}
                 continue
             self._failed_retries.pop(key, None)
-            self._note_change(self._schedule_bulbs(sc), sc.get("id"))
+            self._note_change(only if only is not None else self._schedule_bulbs(sc),
+                              sc.get("id"))
             self.fired.add(key)
             fired_changed = True
         if fired_changed:

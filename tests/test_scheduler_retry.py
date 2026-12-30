@@ -12,9 +12,9 @@ def spy_execute(ctrl):
     attempts = []
     orig = ctrl.execute_schedule
 
-    async def spy(sc):
+    async def spy(sc, **kwargs):
         attempts.append(sc["id"])
-        return await orig(sc)
+        return await orig(sc, **kwargs)
 
     ctrl.execute_schedule = spy
     return attempts
