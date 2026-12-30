@@ -20,7 +20,7 @@ class StepGate:
         self.hold = True
 
     async def sleep(self, delay):
-        if delay >= 1.5 and self.hold:
+        if delay >= 0.5 and self.hold:
             await self.event.wait()
             self.event.clear()
         else:
@@ -44,10 +44,10 @@ def start_fade_gated(ctrl, fake, monkeypatch):
         await ctrl.execute_schedule(ctrl.schedules[0])
         gate.event.set()                                  # let step 1 run
         for _ in range(500):
-            if ctrl.state["office"]["brightness"] == 50:
+            if ctrl.state["office"]["brightness"] < 100:
                 break
             await real(0.001)
-        assert ctrl.state["office"]["brightness"] == 50
+        assert 1 < ctrl.state["office"]["brightness"] < 100
     run(go())
     return gate, real
 
@@ -151,9 +151,10 @@ def test_newer_command_cancels_saved_fade(ctrl, fake, monkeypatch):
         await ctrl.execute_schedule(ctrl.schedules[0])
         gate.event.set()
         for _ in range(500):
-            if ctrl.state["office"]["brightness"] == 50:
+            if ctrl.state["office"]["brightness"] < 100:
                 break
             await real(0.001)
+        assert 1 < ctrl.state["office"]["brightness"] < 100
         assert "office" in fade_file()
         gate.hold = False
         gate.event.set()

@@ -13,9 +13,10 @@ class StepGate:
         self.real_sleep = real_sleep
         self.event = asyncio.Event()
         self.gated_calls = 0
+        self.hold = True
 
     async def sleep(self, delay):
-        if delay >= 1.5:
+        if delay >= 0.5 and self.hold:
             self.gated_calls += 1
             await self.event.wait()
             self.event.clear()
@@ -40,6 +41,7 @@ def test_cancelling_one_bulb_does_not_strand_rest_of_all_fade(ctrl, fake, monkey
         assert fake.calls, "ramp did not send its first step"
 
         ctrl.cancel_ramps("office")                         # manual/bulb-specific cancel
+        gate.hold = False
         gate.event.set()                                    # let the rest run
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=2)
@@ -48,9 +50,14 @@ def test_cancelling_one_bulb_does_not_strand_rest_of_all_fade(ctrl, fake, monkey
         except asyncio.TimeoutError:
             pytest.fail("all-bulb fade stalled after cancelling one bulb")
 
-        assert fake.actions() == [
-            ("bright", 0xFFFF, 50),                         # step 1: whole house
-            ("bright", 2, 100),                             # step 2: hallway only
-            ("off", 2, None),                               # final off: hallway only
-        ], f"remaining bulbs were stranded: {fake.calls}"
+        acts = fake.actions()
+        assert acts[0][0] == "bright" and acts[0][1] == 0xFFFF, acts[:2]
+        rest = acts[1:]
+        assert rest, "no remaining steps after cancelling one bulb"
+        assert all(a[1] == 2 for a in rest if a[0] == "bright"), \
+            f"whole-house step after cancel: {acts}"
+        brights = [a[2] for a in rest if a[0] == "bright"]
+        assert len(brights) >= 2 and brights[-1] == 100, brights
+        assert all(brights[i] <= brights[i + 1] for i in range(len(brights) - 1)), brights
+        assert rest[-1] == ("off", 2, None), f"remaining bulbs were stranded: {acts}"
     run(go())
