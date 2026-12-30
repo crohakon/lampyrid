@@ -136,6 +136,7 @@
   .tlwrap { position: relative; margin: 10px 0 2px; padding-top: 6px; }
   .tl { position: relative; height: 30px; border-radius: 8px; background: var(--card-2); border: 1px solid var(--line); }
   .tl .hgrid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); opacity: .7; }
+  .tl .mk.nextday { box-sizing: border-box; border: 2px solid #fff; font-size: 9px; line-height: 12px; text-align: center; color: #fff; }
   .tl .mk { position: absolute; top: 50%; width: 16px; height: 16px; margin-left: -8px; margin-top: -8px; border-radius: 50%;
             border: 2px solid var(--bg); cursor: pointer; box-shadow: 0 0 0 1px rgba(255,255,255,.15); }
   .tl-labels { position: relative; height: 16px; font-size: .68rem; color: var(--muted); }
@@ -579,6 +580,10 @@ function fmtMin(m) {
   const ap = h >= 12 ? 'PM' : 'AM';
   h = h % 12; if (h === 0) h = 12;
   return `${h}:${String(mm).padStart(2,'0')} ${ap}`;
+}
+function fmtRes(r) {
+  if (!r) return '';
+  return fmtMin(r.minutes) + (r.next_day ? ' next day' : '');
 }
 function daysLabel(days) {
   const d = [...days].sort((a,b)=>a-b).join(',');
@@ -1518,11 +1523,12 @@ function renderTimeline() {
   schedules.forEach(sc => {
     if (!sc.enabled) return;
     if (!sc.days.includes(selectedDay)) return;
-    const m = (resolved[sc.id] || [])[selectedDay];
-    if (m == null) return;
-    const dot = document.createElement('div'); dot.className = 'mk';
-    dot.style.left = (m / 1440 * 100) + '%'; dot.style.background = sc.owner_color || '#888';
-    dot.title = `${sc.name} — ${sc.owner_name} — ${fmtMin(m)} — ${actionLabel(sc.action)}`;
+    const r = (resolved[sc.id] || [])[selectedDay];
+    if (!r) return;
+    const dot = document.createElement('div'); dot.className = 'mk' + (r.next_day ? ' nextday' : '');
+    dot.style.left = (r.minutes / 1440 * 100) + '%'; dot.style.background = sc.owner_color || '#888';
+    dot.title = `${sc.name} — ${sc.owner_name} — ${fmtRes(r)} — ${actionLabel(sc.action)}`;
+    if (r.next_day) dot.textContent = '→';
     dot.onclick = () => openSchedEditor(sc);
     tl.appendChild(dot);
   });
@@ -1541,7 +1547,7 @@ function renderSchedList() {
     const row = document.createElement('div'); row.className = 'srow' + (sc.enabled ? '' : ' off');
     const tRes = (resolved[sc.id] || [])[selectedDay];
     const tTxt = sc.time.kind === 'clock' ? fmtMin((() => { const [h,m] = sc.time.time.split(':').map(Number); return h*60+m; })())
-      : `${timeLabel(sc.time)}${tRes != null ? ' (' + fmtMin(tRes) + ')' : ''}`;
+      : `${timeLabel(sc.time)}${tRes ? ' (' + fmtRes(tRes) + ')' : ''}`;
     row.innerHTML = `
       <span class="sdot" style="background:${esc(sc.owner_color)}" title="${esc(sc.owner_name)}"></span>
       <div class="sgrow">

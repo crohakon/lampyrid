@@ -649,28 +649,48 @@ class Controller:
         _write_json(SCHEDULES_FILE, items)
 
     def resolve_time(self, sc, d: date):
+        """Full aware datetime for a schedule whose base day is `d`.
+
+        Solar offsets can push the event onto the next date; the returned
+        datetime carries the real date, no wrap-around.
+        """
         t = sc["time"]
         kind = t.get("kind", "clock")
         if kind == "clock":
             minute = _parse_minutes(t.get("time", "00:00"))
-        else:
-            if self.loc is None:
-                log.warning("solar schedule needs 'location' in bulbs.json")
-                return None
-            try:
-                s = astral_sun(self.loc.observer, date=d, tzinfo=self.tz)
-                base = s["sunrise"] if kind == "sunrise" else s["sunset"]
-                minute = base.hour * 60 + base.minute + int(t.get("offset", 0))
-            except Exception as e:  # noqa: BLE001
-                log.warning("sun calc failed: %s", e)
-                return None
-        return minute % 1440
+            return datetime.combine(d, dtime(minute // 60, minute % 60), tzinfo=self.tz)
+        if self.loc is None:
+            log.warning("solar schedule needs 'location' in bulbs.json")
+            return None
+        try:
+            s = astral_sun(self.loc.observer, date=d, tzinfo=self.tz)
+            base = s["sunrise"] if kind == "sunrise" else s["sunset"]
+            return base + timedelta(minutes=int(t.get("offset", 0)))
+        except Exception as e:  # noqa: BLE001
+            log.warning("sun calc failed: %s", e)
+            return None
 
     def resolved_week(self, sc):
-        """Resolved minute-of-day for each weekday (Mon=0..Sun=6) this week."""
+        """Resolved datetime for each weekday (Mon=0..Sun=6) this week."""
         today = date.today()
         monday = today - timedelta(days=today.weekday())
         return [self.resolve_time(sc, monday + timedelta(days=i)) for i in range(7)]
+
+    def resolved_week_info(self, sc):
+        """JSON-friendly resolved times: clock minutes, next-day flag, ISO time."""
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
+        out = []
+        for i in range(7):
+            base = monday + timedelta(days=i)
+            due = self.resolve_time(sc, base)
+            if due is None:
+                out.append(None)
+            else:
+                out.append({"minutes": due.hour * 60 + due.minute,
+                            "next_day": due.date() != base,
+                            "iso": due.isoformat()})
+        return out
 
     def target_bulbs(self, target):
         """Expand a schedule target ('all' | bulb | 'group:<id>') to bulb names."""
@@ -689,35 +709,38 @@ class Controller:
     def conflicts(self):
         scheds = self.schedules
         profs = {p["id"]: p for p in self.profiles}
-        res = {s["id"]: self.resolved_week(s) for s in scheds}
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
+        # Expand every schedule on each selected weekday into a full datetime,
+        # so an event that spills past midnight is compared by real date + time.
+        events = []
+        for i in range(7):
+            base = monday + timedelta(days=i)
+            for s in scheds:
+                if not s.get("enabled", True) or i not in s.get("days", []):
+                    continue
+                due = self.resolve_time(s, base)
+                if due is not None:
+                    events.append((due.replace(second=0, microsecond=0), s))
         conflicts = []
-        for day in range(7):
-            for i, a in enumerate(scheds):
-                if not a.get("enabled", True) or day not in a.get("days", []):
+        for idx, (ta, a) in enumerate(events):
+            for tb, b in events[idx + 1:]:
+                if a["id"] == b["id"] or ta != tb:
                     continue
-                ta = res[a["id"]][day]
-                if ta is None:
+                if not self._targets_overlap(a.get("target", "all"), b.get("target", "all")):
                     continue
-                for b in scheds[i + 1:]:
-                    if not b.get("enabled", True) or day not in b.get("days", []):
-                        continue
-                    tb = res[b["id"]][day]
-                    if tb is None or ta != tb:
-                        continue
-                    if not self._targets_overlap(a.get("target", "all"), b.get("target", "all")):
-                        continue
-                    ka, kb = a["action"]["kind"], b["action"]["kind"]
-                    note = "on beats off" if {ka, kb} & {"on", "off"} and ka != kb else ""
-                    conflicts.append({
-                        "day": day,
-                        "a": {"id": a["id"], "name": a.get("name", ""),
-                              "owner": a.get("owner"),
-                              "color": (profs.get(a.get("owner")) or {}).get("color", "#888")},
-                        "b": {"id": b["id"], "name": b.get("name", ""),
-                              "owner": b.get("owner"),
-                              "color": (profs.get(b.get("owner")) or {}).get("color", "#888")},
-                        "note": note,
-                    })
+                ka, kb = a["action"]["kind"], b["action"]["kind"]
+                note = "on beats off" if {ka, kb} & {"on", "off"} and ka != kb else ""
+                conflicts.append({
+                    "day": ta.weekday(),
+                    "a": {"id": a["id"], "name": a.get("name", ""),
+                          "owner": a.get("owner"),
+                          "color": (profs.get(a.get("owner")) or {}).get("color", "#888")},
+                    "b": {"id": b["id"], "name": b.get("name", ""),
+                          "owner": b.get("owner"),
+                          "color": (profs.get(b.get("owner")) or {}).get("color", "#888")},
+                    "note": note,
+                })
         return conflicts
 
     async def execute_schedule(self, sc):
@@ -775,18 +798,21 @@ class Controller:
         now = datetime.now(self.tz)
         today = now.date()
         due = []
+        # Check yesterday as well as today: a schedule near midnight (or a
+        # sunset offset spilling over) can still be inside the catch-up window.
         for sc in self.schedules:
             if not sc.get("enabled", True):
                 continue
-            if today.weekday() not in sc.get("days", []):
-                continue
-            minute = self.resolve_time(sc, today)
-            if minute is None:
-                continue
-            due_dt = datetime.combine(today, dtime(minute // 60, minute % 60), tzinfo=self.tz)
-            delta = (now - due_dt).total_seconds()
-            if 0 <= delta <= GRACE_SECONDS:
-                key = (sc["id"], today.isoformat(), due_dt.strftime("%H:%M"))
+            for d in (today - timedelta(days=1), today):
+                if d.weekday() not in sc.get("days", []):
+                    continue
+                due_dt = self.resolve_time(sc, d)
+                if due_dt is None:
+                    continue
+                delta = (now - due_dt).total_seconds()
+                if not (0 <= delta <= GRACE_SECONDS):
+                    continue
+                key = (sc["id"], due_dt.isoformat())
                 if key in self.fired:
                     continue
                 failed = self._failed_retries.get(key)
@@ -1022,7 +1048,7 @@ def make_app(ctrl: Controller) -> web.Application:
     async def api_schedules(_req):
         scheds = ctrl.schedules
         profs = {p["id"]: p for p in ctrl.profiles}
-        resolved = {s["id"]: ctrl.resolved_week(s) for s in scheds}
+        resolved = {s["id"]: ctrl.resolved_week_info(s) for s in scheds}
         out = []
         for s in scheds:
             out.append({

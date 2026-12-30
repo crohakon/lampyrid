@@ -130,6 +130,18 @@ def freeze_clock(monkeypatch, when):
     monkeypatch.setattr(server, "datetime", Frozen)
 
 
+def freeze_date(monkeypatch, d):
+    """Make server.date.today() return `d` (keeps real datetime behaviour)."""
+    import datetime as _dt
+
+    class FrozenDate(_dt.date):
+        @classmethod
+        def today(cls):
+            return d
+
+    monkeypatch.setattr(server, "date", FrozenDate)
+
+
 def fired_key(ctrl, sid):
     return next((k for k in ctrl.fired if k[0] == sid), None)
 
