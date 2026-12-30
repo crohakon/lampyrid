@@ -395,29 +395,39 @@ class Controller:
                 box["dev"] = dev
                 found.set()
 
+        client = None
         scanner = BleakScanner(detection_callback=cb)
-        await scanner.start()
         try:
-            await asyncio.wait_for(found.wait(), 25)
-            # BlueZ 5.82 on the laptop sometimes answers the first Connect with
-            # InProgress (or times out) while the scan is active - retry.
-            last = None
-            for attempt in range(5):
+            await scanner.start()
+            try:
+                await asyncio.wait_for(found.wait(), 25)
+                # BlueZ 5.82 on the laptop sometimes answers the first Connect with
+                # InProgress (or times out) while the scan is active - retry.
+                last = None
+                for attempt in range(5):
+                    try:
+                        client = BleakClient(box["dev"], timeout=25)
+                        await client.connect()
+                        break
+                    except Exception as e:
+                        last = e
+                        await asyncio.sleep(1.5)
+                else:
+                    raise last
+            finally:
+                await scanner.stop()
+            session = BleMeshSession(client, addr, self.cfg["mesh_name"],
+                                     self.cfg["mesh_password"])
+            if not await session.authenticate():
+                raise RuntimeError("mesh auth failed")
+        except BaseException:
+            # Failure or cancellation mid-connect: never leave the link open.
+            if client is not None:
                 try:
-                    client = BleakClient(box["dev"], timeout=25)
-                    await client.connect()
-                    break
-                except Exception as e:
-                    last = e
-                    await asyncio.sleep(1.5)
-            else:
-                raise last
-        finally:
-            await scanner.stop()
-        session = BleMeshSession(client, addr, self.cfg["mesh_name"], self.cfg["mesh_password"])
-        if not await session.authenticate():
-            await client.disconnect()
-            raise RuntimeError("mesh auth failed")
+                    await client.disconnect()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         self._client, self._session = client, session
 
     async def _drop(self):
@@ -562,10 +572,17 @@ class Controller:
                 val = int(round(start + (end - start) * i / steps))
                 level = max(1, val) if end > 0 else val
                 for tgt in targets:
-                    await self._send(tgt, "bright", level)
+                    try:
+                        await self._send(tgt, "bright", level)
+                    except Exception as e:  # noqa: BLE001
+                        # One failed step must not end the fade.
+                        log.warning("ramp %s step failed: %s", tgt, e)
             if then_off:
                 for tgt in self._ramp_targets(bulb, exclude):
-                    await self._send(tgt, "off", None)
+                    try:
+                        await self._send(tgt, "off", None)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("ramp %s final off failed: %s", tgt, e)
                 # Remember the pre-fade brightness in the tracked state too.
                 restored = False
                 for b in self._bulbs_for(bulb):
