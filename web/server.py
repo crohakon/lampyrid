@@ -1321,9 +1321,17 @@ def make_app(ctrl: Controller) -> web.Application:
 
     # ---- unlock --------------------------------------------------------
     async def api_unlock(req):
-        body = await req.json()
-        pid = str(body.get("profile", ""))
+        try:
+            body = await req.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": "invalid JSON"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "JSON object expected"}, status=400)
+        pid = body.get("profile")
         pin = body.get("pin")
+        if not isinstance(pid, str) or (pin is not None and not isinstance(pin, str)):
+            return web.json_response(
+                {"ok": False, "error": "profile name and PIN must be text"}, status=400)
         key = (pid, req.remote or "")
         # One unlock attempt at a time so parallel guesses cannot slip past
         # the limit; the slow PIN hash runs in a worker thread.
