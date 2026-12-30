@@ -408,11 +408,25 @@ class Controller:
             for n in bulbs}
         new_primary = cfg.get("ble_address") or next(iter(bulbs.values()), None)
         if new_primary != self.primary:
+            old_client = self._client
             self._client = None
             self._session = None
+            if old_client is not None:
+                try:
+                    asyncio.get_running_loop().create_task(
+                        self._disconnect_client(old_client))
+                except RuntimeError:
+                    pass
         self.cfg, self.bulbs, self.addresses, self.state, self.primary = (
             cfg, bulbs, addrs, new_state, new_primary)
         self._cfg_mtime = m
+
+    async def _disconnect_client(self, client):
+        """Close a replaced BLE client without blocking the reload."""
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            log.warning("disconnect of replaced BLE client failed")
 
     # ---- profiles -----------------------------------------------------
     @property
@@ -637,7 +651,6 @@ class Controller:
             raise ValueError(f"unknown bulb {bulb!r}")
         if action not in ("on", "off", "bright", "temp", "rgb"):
             raise ValueError(f"unknown action {action!r}")
-        target = self._target(bulb)
 
         def apply_states():
             names = list(self.bulbs) if bulb == "all" else [bulb]
@@ -660,6 +673,12 @@ class Controller:
                     st["on"] = True
 
         async with self._lock:
+            # The config may have changed while this command was waiting:
+            # pick it up and re-check the bulb before using the link.
+            self.reload_if_changed()
+            if bulb != "all" and bulb not in self.bulbs:
+                raise ValueError(f"unknown bulb {bulb!r}")
+            target = self._target(bulb)
             last = None
             for attempt in range(2):
                 try:
@@ -1161,6 +1180,7 @@ class Controller:
                 await self._send(name, "bright", bri)
 
     async def scheduler_tick(self):
+        self.reload_if_changed()
         now = datetime.now(self.tz)
         today = now.date()
         due = []
