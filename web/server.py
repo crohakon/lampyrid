@@ -656,18 +656,21 @@ class Controller:
                 key = (sc["id"], today.isoformat())
                 if key in self.fired:
                     continue
-                self.fired.add(key)
-                due.append(sc)
+                due.append((sc, key))
         if not due:
             return
         # on beats off: run offs first, then set-style, then on
         prio = {"off": 0, "preset": 1, "on": 2}
-        due.sort(key=lambda s: prio.get(s.get("action", {}).get("kind", ""), 1))
-        for sc in due:
+        due.sort(key=lambda sk: prio.get(sk[0].get("action", {}).get("kind", ""), 1))
+        for sc, key in due:
             try:
                 await self.execute_schedule(sc)
             except Exception as e:  # noqa: BLE001
+                # Bluetooth failure: leave it unfired so a later tick retries
+                # while still inside the catch-up window.
                 log.warning("schedule %s failed: %s", sc.get("id"), e)
+                continue
+            self.fired.add(key)
 
     async def scheduler_loop(self):
         while True:
