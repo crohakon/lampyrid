@@ -36,7 +36,7 @@ async def unlock(http):
     return {"X-Lampyrid-Token": (await r.json())["token"]}
 
 
-def test_superseded_direct_command_returns_success_flag(ctrl, fake, monkeypatch):
+def test_direct_command_is_not_dropped_and_reports_no_superseded_flag(ctrl, fake, monkeypatch):
     c2, real = setup(monkeypatch)
     fake.clear()
     fake.install(c2)
@@ -64,11 +64,12 @@ def test_superseded_direct_command_returns_success_flag(ctrl, fake, monkeypatch)
             r2 = await asyncio.wait_for(newer, 3)
             await asyncio.wait_for(warm, 3)
             j1, j2 = await r1.json(), await r2.json()
-            assert r1.status == 200, f"superseded command returned {r1.status}: {j1}"
-            assert j1.get("ok") is True, f"superseded command reported an error: {j1}"
-            assert j1.get("superseded") is True, f"no superseded flag: {j1}"
-            assert r2.status == 200 and j2.get("ok") is True
-            assert j2.get("superseded") is False, f"newer command flagged superseded: {j2}"
+            assert r1.status == 200 and j1.get("ok") is True, j1
+            assert j1.get("superseded") is False, f"direct command flagged superseded: {j1}"
+            assert r2.status == 200 and j2.get("ok") is True, j2
+            assert j2.get("superseded") is False, j2
+            assert fake.actions() == [("rgb", 1, [255, 0, 0]), ("off", 1, None)], \
+                f"direct commands were dropped or reordered: {fake.actions()}"
             assert c2.state["office"]["on"] is False
     run(go())
 

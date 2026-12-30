@@ -1037,13 +1037,10 @@ class Controller:
         else:
             for b in touched:
                 self.cancel_ramps(b)
-        if bulb == "all":
-            guard = lambda _b: not self._any_superseded(touched, accepted, action)
-        else:
-            guard = self._change_guard(accepted, action)
         sent = []
         superseded = False
         if isinstance(bulb, str) and bulb.startswith("group:"):
+            guard = self._change_guard(accepted, action)
             for name in touched:
                 if name not in self.bulbs:
                     raise ValueError(f"unknown bulb {name!r}")
@@ -1056,12 +1053,10 @@ class Controller:
                     superseded = True
                     log.info("group command skipped %s: newer command", name)
         else:
-            try:
-                await self._send(bulb, action, value, guard=guard)
-                sent = touched
-            except Superseded:
-                superseded = True
-                log.info("command for %s skipped: newer command", bulb)
+            # Direct single-bulb and 'all' commands run in order through the
+            # BLE lock; a newer change must never drop them.
+            await self._send(bulb, action, value)
+            sent = touched
         if action in ("bright", "temp", "rgb") and sent:
             for b in sent:
                 self.saved_brightness.pop(b, None)
