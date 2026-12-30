@@ -152,8 +152,16 @@ def _system_tz():
 
 
 def _parse_minutes(hhmm: str) -> int:
+    """Parse 'HH:MM' (24-hour) into minutes; raise ValueError if invalid."""
+    if not isinstance(hhmm, str) or hhmm.count(":") != 1:
+        raise ValueError(f"invalid time {hhmm!r}")
     h, m = hhmm.split(":")
-    return int(h) * 60 + int(m)
+    if not (h.isdigit() and m.isdigit()) or len(h) > 2 or len(m) != 2:
+        raise ValueError(f"invalid time {hhmm!r}")
+    h, m = int(h), int(m)
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError(f"invalid time {hhmm!r}")
+    return h * 60 + m
 
 
 class Controller:
@@ -1182,7 +1190,10 @@ def make_app(ctrl: Controller) -> web.Application:
             elif kind in ("sunrise", "sunset"):
                 if ctrl.loc is None:
                     raise ValueError("sunrise/sunset schedules need a 'location' in bulbs.json")
-                time_obj = {"kind": kind, "offset": int(t.get("offset", 0))}
+                offset = int(t.get("offset", 0))
+                if not -180 <= offset <= 180:
+                    raise ValueError("offset must be between -180 and 180 minutes")
+                time_obj = {"kind": kind, "offset": offset}
             else:
                 raise ValueError("bad time kind")
             target = body.get("target", "all")
