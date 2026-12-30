@@ -758,9 +758,8 @@ class Controller:
             if name not in self.bulbs:
                 continue
             self.cancel_ramps(name)
-            self.saved_brightness.pop(name, None)
-            self._save_saved_brightness()
             if not st.get("on", True):
+                # Setting a bulb off keeps its remembered fade-off brightness
                 await self._send(name, "off", None)
                 continue
             if st.get("mode") == "color" and st.get("rgb"):
@@ -775,6 +774,11 @@ class Controller:
             else:
                 await self._send(name, "on", None)
                 await self._send(name, "bright", bri)
+            # Forget the remembered brightness only now that a new brightness
+            # has been sent successfully.
+            if name in self.saved_brightness:
+                self.saved_brightness.pop(name, None)
+                self._save_saved_brightness()
 
     def find_preset(self, owner_id, preset_id):
         p = self.profile(owner_id)
