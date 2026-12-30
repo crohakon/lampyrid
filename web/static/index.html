@@ -552,6 +552,7 @@ let selectedDay = (new Date().getDay() + 6) % 7;   // Mon=0
 let editingSched = null;
 let pinTarget = null, pinBuf = '', pinBusy = false;
 let pinMode = 'unlock', pinNew = '', pinCurrent = '';
+let pinBusy = false;
 
 const DAY_SHORT = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 
@@ -763,8 +764,11 @@ $('keypad').addEventListener('click', ev => {
   }
   if (k === 'del') { pinBuf = pinBuf.slice(0, -1); drawPin(); return; }
   if (k === 'ok') {
+    if (pinBusy) return;            // ignore OK while a PIN request is in flight
     if (pinBuf.length < 4) { $('pinErr').textContent = 'PIN must be 4-8 digits'; return; }
-    if (pinMode === 'unlock') submitPin(); else pinStep();
+    pinBusy = true;
+    Promise.resolve(pinMode === 'unlock' ? submitPin() : pinStep())
+      .finally(() => { pinBusy = false; });
     return;
   }
   if (pinBuf.length >= 8) return;
