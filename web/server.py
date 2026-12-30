@@ -142,14 +142,27 @@ class PinLimiter:
         return True
 
 
-def _read_json(path: Path, default):
-    """Read JSON; a missing file gives defaults, a damaged one is kept and logged."""
+def _read_json(path: Path, default, rebuildable=False):
+    """Read JSON; a missing file gives defaults.
+
+    A damaged file is logged and defaults are returned. If it is rebuildable
+    (state, brightness memory, fade state, fired runs) the damaged file is
+    renamed to '<name>.damaged' so a fresh one can be written; otherwise the
+    damaged file is kept and _write_json refuses to overwrite it.
+    """
     try:
         return json.loads(path.read_text())
     except FileNotFoundError:
         return default
     except Exception as e:  # noqa: BLE001
         log.error("data file %s is damaged (%s); keeping it and using defaults", path, e)
+        if rebuildable:
+            dmg = path.with_name(path.name + ".damaged")
+            try:
+                os.replace(path, dmg)
+                log.warning("moved damaged data file %s to %s; starting fresh", path, dmg)
+            except OSError as err:
+                log.error("could not move damaged data file %s: %s", path, err)
         return default
 
 
@@ -241,7 +254,7 @@ class Controller:
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
-        saved = _read_json(STATE_FILE, {})
+        saved = _read_json(STATE_FILE, {}, rebuildable=True)
         if not isinstance(saved, dict):
             return
         for n, st in self.state.items():
@@ -280,7 +293,7 @@ class Controller:
         return 0 <= delta <= FIRED_RETENTION
 
     def _load_fired(self):
-        raw = _read_json(FIRED_FILE, [])
+        raw = _read_json(FIRED_FILE, [], rebuildable=True)
         now = datetime.now(self.tz)
         out = set()
         for item in raw if isinstance(raw, list) else []:
@@ -292,7 +305,7 @@ class Controller:
         return out
 
     def _load_saved_brightness(self):
-        raw = _read_json(SAVED_BRIGHTNESS_FILE, {})
+        raw = _read_json(SAVED_BRIGHTNESS_FILE, {}, rebuildable=True)
         out = {}
         for k, v in raw.items() if isinstance(raw, dict) else []:
             try:
@@ -309,7 +322,7 @@ class Controller:
 
     # ---- fade-offs in progress (persisted so a restart can resume them) --
     def _load_fade_ends(self):
-        raw = _read_json(FADE_STATE_FILE, {})
+        raw = _read_json(FADE_STATE_FILE, {}, rebuildable=True)
         out = {}
         for k, v in raw.items() if isinstance(raw, dict) else []:
             if not isinstance(v, str):
