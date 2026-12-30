@@ -117,7 +117,21 @@ async def run(argv):
     if args.bulb not in bulbs:
         raise SystemExit(f"unknown bulb {args.bulb!r}; configured: {list(bulbs)}")
     name = args.bulb
-    target = addrs.get(name, 0)
+    raw = addrs.get(name)
+    target = None
+    if raw is not None and not isinstance(raw, bool):
+        try:
+            target = int(raw)
+        except (TypeError, ValueError):
+            target = None
+    if target is None:
+        print(f"{name}: missing or invalid mesh address ({raw!r}) in mesh_addresses; "
+              "fix bulbs.json (address must be 1-65534)", file=sys.stderr)
+        raise SystemExit(1)
+    if not 1 <= target <= 0xFFFE:
+        print(f"{name}: mesh address {target} is out of range; must be 1-65534",
+              file=sys.stderr)
+        raise SystemExit(1)
     try:
         await command_bulb(name, bulbs[name], target, args, cfg)
         print(f"{name}: {args.cmd} ok (mesh address {target})")
