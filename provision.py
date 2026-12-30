@@ -23,6 +23,7 @@ import asyncio
 import json
 import os
 import re
+import signal
 import struct
 import subprocess
 import sys
@@ -242,10 +243,25 @@ async def paint(s, target, rgb):
     await asyncio.sleep(0.3)
 
 
+def _read_line(prompt):
+    """input() with the default SIGINT handler so Ctrl-C aborts at once.
+
+    asyncio.run() installs a handler that only cancels the task, which leaves
+    a blocking input() needing Enter before it notices. The previous handler
+    is restored as soon as input() returns or raises.
+    """
+    old = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        return input(prompt)
+    finally:
+        signal.signal(signal.SIGINT, old)
+
+
 def ask_name(cfg, cname):
     while True:
         try:
-            raw = input(f"\n>>> {cname} bulb - type its name (blank=stop naming, Ctrl-C=quit): ")
+            raw = _read_line(f"\n>>> {cname} bulb - type its name (blank=stop naming, Ctrl-C=quit): ")
         except EOFError:
             return None
         name = re.sub(r"\s+", "_", raw.strip().lower())
@@ -280,7 +296,12 @@ async def provision_one(cfg, b, cname, rgb):
         return None
     log(f"  -> bulb is {cname} {rgb} now. Find the {cname} light!")
 
-    name = ask_name(cfg, cname)
+    try:
+        name = ask_name(cfg, cname)
+    except KeyboardInterrupt:
+        log("  stopped by user; disconnecting")
+        await disconnect(c)
+        raise
     if not name:
         log("  left unnamed; turning it white again")
         try:
@@ -362,7 +383,7 @@ async def main():
         if args.scan:
             return
 
-        input("\nPress Enter to start (I will name bulbs one by one; Ctrl-C aborts): ")
+        _read_line("\nPress Enter to start (I will name bulbs one by one; Ctrl-C aborts): ")
         added = []
         for i, b in enumerate(cands):
             cname, rgb = COLORS[i % len(COLORS)]

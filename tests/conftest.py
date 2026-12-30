@@ -24,6 +24,7 @@ REAL_CONFIG_DIR = (Path.home() / ".config" / "lampyrid").resolve()
 
 TEST_TMP_ROOT = Path(tempfile.mkdtemp(prefix="lampyrid-tests-"))
 os.environ["LAMPYRID_CONFIG_DIR"] = str(TEST_TMP_ROOT)
+os.environ["XDG_STATE_HOME"] = str(TEST_TMP_ROOT / "state")
 
 from web import server  # noqa: E402
 from tests.fakes import FakeBLE  # noqa: E402
