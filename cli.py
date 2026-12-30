@@ -93,6 +93,10 @@ async def run(argv):
         for v in "abc"[:n]:
             sp.add_argument(v, type=int)
     args = p.parse_args(argv)
+    if args.cmd in ("bright", "temp") and not 0 <= args.a <= 100:
+        p.error(f"{args.cmd} value must be 0-100")
+    if args.cmd == "rgb" and any(not 0 <= v <= 255 for v in (args.a, args.b, args.c)):
+        p.error("rgb values must be 0-255")
 
     cfg = json.loads(CFG.read_text())
     bulbs = cfg.get("bulbs", {})
@@ -108,11 +112,26 @@ async def run(argv):
             print(f"all: {args.cmd} ok (broadcast 0xFFFF via {primary})")
         except Exception as e:
             print(f"all: FAILED: {type(e).__name__}: {e}")
+            raise SystemExit(1)
         return
     if args.bulb not in bulbs:
         raise SystemExit(f"unknown bulb {args.bulb!r}; configured: {list(bulbs)}")
     name = args.bulb
-    target = addrs.get(name, 0)
+    raw = addrs.get(name)
+    target = None
+    if raw is not None and not isinstance(raw, bool):
+        try:
+            target = int(raw)
+        except (TypeError, ValueError):
+            target = None
+    if target is None:
+        print(f"{name}: missing or invalid mesh address ({raw!r}) in mesh_addresses; "
+              "fix bulbs.json (address must be 1-254)", file=sys.stderr)
+        raise SystemExit(1)
+    if not 1 <= target <= 254:
+        print(f"{name}: mesh address {target} is out of range; must be 1-254",
+              file=sys.stderr)
+        raise SystemExit(1)
     try:
         await command_bulb(name, bulbs[name], target, args, cfg)
         print(f"{name}: {args.cmd} ok (mesh address {target})")

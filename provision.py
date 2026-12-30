@@ -23,6 +23,7 @@ import asyncio
 import json
 import os
 import re
+import signal
 import struct
 import subprocess
 import sys
@@ -49,6 +50,19 @@ COLORS = [
     ("CYAN", (0, 200, 255)), ("PINK", (255, 40, 120)),
 ]
 FRESH_NAMES = {FACTORY_MESH_NAME, "Savant Device", ""}
+EXAMPLE_BLE_ADDRESS = "AA:BB:CC:DD:EE:01"
+EXAMPLE_CREDENTIALS = {"mesh_name": "change-me", "mesh_password": "change-me-too",
+                       "ltk": "00112233445566778899aabbccddeeff"}
+
+
+def check_credentials(cfg):
+    """Refuse to run with the placeholder credentials from examples/bulbs.json."""
+    for key, bad in EXAMPLE_CREDENTIALS.items():
+        val = str(cfg.get(key) or "").strip().lower()
+        if val == bad:
+            raise SystemExit(
+                f"refusing to start: {key} is still the example value ({bad!r}); "
+                "set real mesh credentials in bulbs.json")
 
 
 def log(*a):
@@ -62,13 +76,28 @@ def log(*a):
         pass
 
 
-def svc(action):
+def _svc_env():
     env = dict(os.environ)
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={env['XDG_RUNTIME_DIR']}/bus")
+    return env
+
+
+def svc_is_active():
+    """True if lampyrid-web.service is currently running for this user."""
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-active", "lampyrid-web.service"],
+                           env=_svc_env(), timeout=20, check=False,
+                           capture_output=True, text=True)
+        return r.returncode == 0 and r.stdout.strip() == "active"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def svc(action):
     try:
         subprocess.run(["systemctl", "--user", action, "lampyrid-web.service"],
-                       env=env, timeout=20, check=False,
+                       env=_svc_env(), timeout=20, check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:  # noqa: BLE001
         log("  (service", action, "failed:", e, ")")
@@ -242,10 +271,25 @@ async def paint(s, target, rgb):
     await asyncio.sleep(0.3)
 
 
+def _read_line(prompt):
+    """input() with the default SIGINT handler so Ctrl-C aborts at once.
+
+    asyncio.run() installs a handler that only cancels the task, which leaves
+    a blocking input() needing Enter before it notices. The previous handler
+    is restored as soon as input() returns or raises.
+    """
+    old = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        return input(prompt)
+    finally:
+        signal.signal(signal.SIGINT, old)
+
+
 def ask_name(cfg, cname):
     while True:
         try:
-            raw = input(f"\n>>> {cname} bulb - type its name (blank=stop naming, Ctrl-C=quit): ")
+            raw = _read_line(f"\n>>> {cname} bulb - type its name (blank=stop naming, Ctrl-C=quit): ")
         except EOFError:
             return None
         name = re.sub(r"\s+", "_", raw.strip().lower())
@@ -280,7 +324,12 @@ async def provision_one(cfg, b, cname, rgb):
         return None
     log(f"  -> bulb is {cname} {rgb} now. Find the {cname} light!")
 
-    name = ask_name(cfg, cname)
+    try:
+        name = ask_name(cfg, cname)
+    except KeyboardInterrupt:
+        log("  stopped by user; disconnecting")
+        await disconnect(c)
+        raise
     if not name:
         log("  left unnamed; turning it white again")
         try:
@@ -299,12 +348,18 @@ async def provision_one(cfg, b, cname, rgb):
         return None
 
     addr = next_free_addr(cfg)
+    addr_ok = False
     try:
         await s.send(0x0000, 0xE0, struct.pack("<H", addr))
         log(f"  set-address {addr} sent")
+        addr_ok = True
     except Exception as e:  # noqa: BLE001
         log("  set-address error:", type(e).__name__, e)
     await disconnect(c)
+    if not addr_ok:
+        log("  address write FAILED - NOT saving this bulb; a successful login "
+            "afterwards does not prove the address was set")
+        return None
     await asyncio.sleep(2.5)
 
     # verify + make it white so the next colour is unambiguous
@@ -327,6 +382,14 @@ async def provision_one(cfg, b, cname, rgb):
 
     cfg.setdefault("bulbs", {})[name] = mac
     cfg.setdefault("mesh_addresses", {})[name] = addr
+    # drop the placeholder example bulb entry if it is still there
+    for bname, bmac in list(cfg["bulbs"].items()):
+        if bname != name and str(bmac).upper() == EXAMPLE_BLE_ADDRESS:
+            cfg["bulbs"].pop(bname, None)
+            (cfg.get("mesh_addresses") or {}).pop(bname, None)
+    # the gateway bulb must be filled in if missing or still the example value
+    if not cfg.get("ble_address") or str(cfg["ble_address"]).upper() == EXAMPLE_BLE_ADDRESS:
+        cfg["ble_address"] = mac
     save_cfg(cfg)
     log(f"  SAVED: {name} = {mac} address {addr}")
     return name, addr
@@ -342,9 +405,12 @@ async def main():
     if not CFG.exists():
         raise SystemExit(f"config not found: {CFG}")
     cfg = json.loads(CFG.read_text())
+    check_credentials(cfg)
     log("=== provisioning run started", "(scan only)" if args.scan else "")
 
-    svc("stop")
+    was_active = svc_is_active()
+    if was_active:
+        svc("stop")
     try:
         log("scanning for unprovisioned bulbs (9 s)...")
         cands, ignored = await scan_bulbs(cfg)
@@ -362,7 +428,7 @@ async def main():
         if args.scan:
             return
 
-        input("\nPress Enter to start (I will name bulbs one by one; Ctrl-C aborts): ")
+        _read_line("\nPress Enter to start (I will name bulbs one by one; Ctrl-C aborts): ")
         added = []
         for i, b in enumerate(cands):
             cname, rgb = COLORS[i % len(COLORS)]
@@ -384,8 +450,11 @@ async def main():
         else:
             log("\nno bulbs were added.")
     finally:
-        svc("start")
-        log("lampyrid-web service restarted (phone browsers need the PIN again)")
+        if was_active:
+            svc("start")
+            log("lampyrid-web service restarted (phone browsers need the PIN again)")
+        else:
+            log("lampyrid-web service was not running; left stopped")
 
 
 if __name__ == "__main__":

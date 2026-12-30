@@ -16,7 +16,10 @@ No app, no cloud, no Wi-Fi — just Bluetooth LE and a single bulb acting as the
 | `web/server.py` + `web/static/` | the local-network web app (JSON API + single-page UI, PWA manifest/icons) |
 | `tools/add_profile.py` | creates/updates web-app profiles with hashed PINs |
 | `tools/make_icons.py` | regenerates the PWA icons (optional, needs Pillow) |
-| `examples/bulbs.json` | annotated example config |
+| `examples/bulbs.json` | annotated example config (placeholder credentials; the server and provisioner refuse to start with them) |
+| `docs/address-0.md` | investigation of mesh address 0 in provisioning, and a safe test to run first |
+| `docs/update.md` | laptop update and rollback steps |
+| `docs/real-bulb-checklist.md` | short checklist for testing on real bulbs |
 | `packaging/lampyrid-web.service` | systemd user unit template |
 
 ## How it works
@@ -53,11 +56,12 @@ $EDITOR ~/.config/lampyrid/bulbs.json
 
 Fields in `bulbs.json`:
 
-- `mesh_name`, `mesh_password`, `ltk` — the mesh credentials **you choose**; every bulb must be provisioned with these. Treat them as the keys to your lights. `ltk` is 32 hex chars (16 bytes).
-- `ble_address` — BLE MAC of the bulb that the web app keeps its connection to (the "gateway"); other bulbs are reached through the mesh.
+- `mesh_name`, `mesh_password`, `ltk` — the mesh credentials **you choose**; every bulb must be provisioned with these. Treat them as the keys to your lights. `ltk` is 32 hex chars (16 bytes). The placeholder values from `examples/bulbs.json` (`change-me`, `change-me-too`, `00112233445566778899aabbccddeeff`) are refused at startup.
+- `ble_address` — BLE MAC of the bulb that the web app keeps its connection to (the "gateway"); other bulbs are reached through the mesh. `provision.py` fills it with the first bulb you provision when it is missing or still the example value.
 - `bulbs` — `{name: BLE MAC}`; `mesh_addresses` — `{name: 1..254}`.
 - `web.port` — HTTP port (default 8765).
 - `web.allow_net` — one CIDR or a list of CIDRs allowed to reach the app. Default when omitted: only private/loopback ranges (10/8, 172.16/12, 192.168/16, 127/8, ::1/128, fc00::/7).
+- `mesh_addresses` must hold a whole number 1–254 for every named bulb; a missing or invalid address is reported and the command is refused (never treated as address 0).
 - `location` — optional; `name`, `region`, `timezone`, `latitude`, `longitude`. Needed only for sunrise/sunset schedules (astral). Omit it and clock schedules still work; the system timezone is used.
 
 The web app hot-reloads `bulbs.json` when it changes (new/renamed bulbs appear without a restart).
@@ -70,13 +74,15 @@ Put every **unprovisioned** (factory-fresh, still named `telink_mesh1` / `Savant
 .venv/bin/python provision.py            # or --scan to just list candidates
 ```
 
-For each bulb found it authenticates with the factory default pairing credentials, writes your mesh name/password/LTK, assigns the next free mesh address (reconnecting and verifying), shows which colour the bulb is set to, and asks you for a name (blank skips it). `mesh_addresses`/`bulbs` are saved to your config; the log goes to `~/.local/state/lampyrid/provision.log`. If a `lampyrid-web` systemd user service is running, it is stopped during provisioning and restarted afterwards (two BLE centrals fighting causes problems; phone sessions need to re-enter their PIN after the restart).
+For each bulb found it authenticates with the factory default pairing credentials, writes your mesh name/password/LTK, assigns the next free mesh address (reconnecting and verifying), shows which colour the bulb is set to, and asks you for a name (blank skips it; one Ctrl-C quits at once and disconnects the bulb cleanly). `mesh_addresses`/`bulbs` are saved to your config; the log goes to `~/.local/state/lampyrid/provision.log`. If the address write fails the bulb is **not** saved (a later login does not prove the address was set). On success it drops the placeholder example bulb if present and fills `ble_address` when missing or example-valued. If a `lampyrid-web` systemd user service was running, it is stopped during provisioning and restarted afterwards; if it was not running, it is left stopped (`--scan` never starts it). `provision.py` depends on private helpers from `cync-lan`, which is pinned to 0.17.1 in `requirements.txt`.
 
 After provisioning: **power-cycle every bulb once** (off for 3+ seconds, then on) and give them ~15 seconds so the mesh routes settle. Until that's done, commands may only reach the bulb you're connected to.
 
 > The very first bulb: it needs a `bulbs.json` entry to exist, so create the config with your chosen mesh name/password/LTK first, and fill in `ble_address`/`bulbs`/`mesh_addresses` for it during/after provisioning.
 
 ## CLI
+
+Value checks: brightness and white temperature are whole numbers 0–100; RGB is three whole numbers 0–255. Failures exit with code 1 (including a whole-mesh broadcast failure) and a named bulb with a missing or invalid mesh address is refused with a clear error instead of falling back to address 0.
 
 ```sh
 .venv/bin/python cli.py --bulb living_room on
@@ -105,12 +111,37 @@ Run it as a user service: copy `packaging/lampyrid-web.service` to `~/.config/sy
 
 Features at a glance: per-bulb cards with on/off, brightness, white temp, standard + custom RGB swatches; one shared BLE session with reconnect; **groups** (a bulb can be in several; group boxes carry their own controls and rows expand to the real bulb card; move via long-press/⋯ menu or desktop drag-and-drop); **presets** per profile (save the current state of chosen bulbs or whole groups); **schedules** (clock or sunrise/sunset with offsets, 5-minute catch-up, optional brightness ramps, conflict warnings, targets: all / bulb / group / preset); **profiles** with PINs and per-profile presets, a restricted **guest** profile whose limits are enforced server-side (all on/off, allowed bulbs, allowed groups). State is remembered across restarts.
 
+Behaviour worth knowing:
+
+- **Login:** the profile picker is loaded from the small public `/api/public` endpoint; every other API route needs `X-Lampyrid-Token`. Profiles can also have a PIN (4–8 digits, entered on an on-screen keypad with an OK key). Changing a PIN needs the current PIN and the same attempt limit as unlocking. Sessions end when a profile's PIN or restricted flag is changed or removed outside the app, and changing a PIN ends the profile's other sessions. After 5 wrong PINs for the same profile and client address, unlocking is blocked for 30 seconds, doubling up to 15 minutes; the error shows the wait in seconds. Guests never receive schedules.
+- **Commands and schedules:** every accepted manual command, preset apply, schedule run/retry is remembered with the time it was accepted; if a newer command changes one bulb while a multi-bulb operation is waiting for Bluetooth, only that bulb is skipped and the rest still run. Fades are cancelled by newer commands; a failed schedule is retried inside the 5-minute catch-up window, skipping only bulbs changed since the failure. Schedules with bad times/actions are listed as invalid and skipped (logged once until changed) instead of breaking the page. A bulb with a missing/invalid mesh address is skipped in groups, presets and schedules (logged once, not retried) while a direct command to it still returns an error.
+- **Fades and remembered brightness:** a fade-off remembers each bulb's pre-fade brightness and restores it the next time the bulb is turned on; bulbs already recorded as off are not faded. In-progress fade-offs are saved to `fade_state.json` with their end time: after a restart the fade continues if time remains, a fade that ended less than 5 minutes ago gets a final `off`, and older ones are left alone. A failed final `off` is retried for up to 5 minutes unless a newer command touches that bulb.
+- **Files:** a damaged rebuildable file (`state.json`, `saved_brightness.json`, `fade_state.json`, `fired.json`) is renamed with a `.damaged` suffix and recreated fresh; damaged `profiles.json`/`schedules.json`/`groups.json`/`colors.json` (or a `bulbs.json` with valid JSON but the wrong structure) are kept, logged once, and never overwritten. Config changes (including `ble_address`) are hot-reloaded by the scheduler and open pages.
+
 ## Security notes
 
 - Anyone in BLE range of your bulbs who has your mesh name/password/LTK can control them; the physical switch is your only other control. Take the mesh credentials seriously (0600 config, don't commit it).
-- The web app is meant for a trusted LAN. It binds `0.0.0.0` on the configured port, refuses non-private source addresses unless you widen `allow_net`, and requires a profile token (`X-Lampyrid-Token`) for every `/api/command`. There is no TLS — put it behind a reverse proxy with HTTPS, or keep it on LAN/VPN only.
-- PINs are stored as PBKDF2-SHA256 hashes (100k iterations, per-profile salt); tokens are random and live in memory, so restarting the server logs everyone out.
+- The web app is meant for a trusted LAN. It binds `0.0.0.0` on the configured port, refuses non-private source addresses unless you widen `allow_net`, and requires a profile token (`X-Lampyrid-Token`) for every `/api/*` request except `/api/unlock` and `/api/public`. There is no TLS — keep it on LAN/VPN only, or put it behind a reverse proxy with HTTPS.
+- **Reverse proxy caveat:** behind a reverse proxy the server only sees the proxy's own address (often `127.0.0.1`), so `allow_net` cannot tell clients apart and effectively stops filtering. `X-Forwarded-For` / `Forwarded` / `X-Real-IP` headers are deliberately ignored and not trusted for access control. If you use a proxy, let the proxy do the client IP filtering (and TLS) and keep the backend reachable only by the proxy; Lampyrid has no built-in proxy support.
+- PINs are stored as PBKDF2-SHA256 hashes (100k iterations, per-profile salt); tokens are random, live in memory, and carry a fingerprint of the profile's PIN hash and restriction, so restarting the server or changing a profile outside the app logs people out. PIN guessing is rate-limited per profile and client address (HTTP 429 with `Retry-After`).
 - Credentials and PINs are never logged.
+
+## Testing
+
+The test suite uses a fake Bluetooth session (`tests/fakes.py`), a throwaway
+config folder, and never touches an adapter or a real bulb:
+
+```sh
+.venv/bin/pip install pytest
+.venv/bin/python -m pytest -q
+```
+
+The suite covers command validation, the PIN limiter and keypad behaviour,
+schedules (timezones, midnight-crossing offsets, retries, invalid entries),
+fades (resume, retry, remembered brightness, partial cancel), config reload
+and damaged-file handling, the API access matrix, and provisioning/CLI logic
+with fakes. `tests/test_index_js_syntax.py` parses the inline page script with
+`node --check` when Node is installed.
 
 ## Credits
 
