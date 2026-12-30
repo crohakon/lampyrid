@@ -89,6 +89,13 @@ class PinLimiter:
         left = e["blocked_until"] - self.clock()
         return int(math.ceil(left)) if left > 0 else 0
 
+    def is_full(self, key) -> bool:
+        """True if key is untracked and the table is full of active blocks."""
+        if key in self._entries or len(self._entries) < self.max_entries:
+            return False
+        now = self.clock()
+        return all(e["blocked_until"] > now for e in self._entries.values())
+
     def soonest_retry_after(self) -> int:
         """Seconds until the earliest active block expires (0 if none)."""
         now = self.clock()
@@ -1235,6 +1242,10 @@ def make_app(ctrl: Controller) -> web.Application:
                 # able to push real (or blocked) entries out of the table.
                 return web.json_response({"ok": False, "error": "bad PIN"}, status=403)
             wait = ctrl.pin_limiter.retry_after(key)
+            if not wait and ctrl.pin_limiter.is_full(key):
+                # Table is full of active blocks: refuse an untracked client
+                # before checking the PIN, even if the PIN would be correct.
+                wait = max(1, ctrl.pin_limiter.soonest_retry_after())
             if wait:
                 return web.json_response(
                     {"ok": False, "error": f"too many attempts, try again in {wait}s",
