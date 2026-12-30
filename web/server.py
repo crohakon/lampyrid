@@ -277,6 +277,8 @@ class Controller:
         self.pin_limiter = PinLimiter()
         self._unlock_lock = asyncio.Lock()
         self._last_change = {}    # bulb -> (monotonic time, source of last command)
+        self._changes = {}        # bulb -> {kind: monotonic time of last change}
+        # kinds: power (on), off, bright, color (temp/rgb), light (any of on/bright/temp/rgb)
         self._failed_retries = {}  # fired key -> {"at": monotonic, "bulbs": set}
         self.saved_brightness = self._load_saved_brightness()  # bulb -> brightness before a fade-off
         self._fade_ends = self._load_fade_ends()  # bulb -> fade-off end iso
@@ -417,7 +419,7 @@ class Controller:
                 try:
                     await self._send(
                         bulb, "off", None,
-                        guard=lambda x: not self._changed_since(x, self._started_at))
+                        guard=self._change_guard(self._started_at, "off"))
                 except Superseded:
                     log.info("resume off for %s skipped after lock: newer command", bulb)
                     self._clear_fade_end(bulb)
@@ -928,8 +930,7 @@ class Controller:
                     continue
                 try:
                     await self._send(b, "off", None,
-                                     guard=lambda x, fa=failed_at:
-                                     not self._changed_since(x, fa))
+                                     guard=self._change_guard(failed_at, "off"))
                     remaining.remove(b)
                 except Superseded:
                     log.info("fade-off retry for %s dropped after lock: newer command", b)
@@ -940,9 +941,10 @@ class Controller:
     async def _ramp(self, bulb, start, end, minutes, then_off, exclude=None):
         exclude = exclude if exclude is not None else set()
         supersede_after = getattr(asyncio.current_task(), "_ramp_supersede_after", None)
-        guard = None
+        g_bright = g_off = None
         if supersede_after is not None:
-            guard = lambda b: not self._changed_since(b, supersede_after)
+            g_bright = self._change_guard(supersede_after, "bright")
+            g_off = self._change_guard(supersede_after, "off")
         try:
             minutes = max(0.1, float(minutes))
             steps = max(2, min(120, int(round(minutes * 2))))
@@ -956,7 +958,7 @@ class Controller:
                 level = max(1, val) if end > 0 else val
                 for tgt in targets:
                     try:
-                        await self._send(tgt, "bright", level, guard=guard)
+                        await self._send(tgt, "bright", level, guard=g_bright)
                     except Superseded:
                         log.info("fade %s stopped: newer command", tgt)
                         self._clear_fade_end(bulb)
@@ -967,7 +969,7 @@ class Controller:
             if then_off:
                 for tgt in self._ramp_targets(bulb, exclude):
                     try:
-                        await self._send(tgt, "off", None, guard=guard)
+                        await self._send(tgt, "off", None, guard=g_off)
                     except Superseded:
                         log.info("fade %s final off skipped: newer command", tgt)
                         self._clear_fade_end(bulb)
@@ -1026,7 +1028,7 @@ class Controller:
     async def command(self, bulb: str, action: str, value=None):
         self.validate_command(bulb, action, value)
         touched = self._bulbs_for(bulb)
-        accepted = self._note_change(touched, "manual")   # accepted: before any waiting
+        accepted = self._note_change(touched, "manual", action)   # accepted: before any waiting
         for b in touched:
             self._clear_fade_end(b)                       # a newer command cancels a saved fade
         if bulb == "all":
@@ -1034,7 +1036,7 @@ class Controller:
         else:
             for b in touched:
                 self.cancel_ramps(b)
-        guard = self._change_guard(accepted)
+        guard = self._change_guard(accepted, action)
         sent = []
         if isinstance(bulb, str) and bulb.startswith("group:"):
             for name in touched:
@@ -1063,19 +1065,67 @@ class Controller:
             return self.target_bulbs(target)
         return [target] if target in self.bulbs else []
 
-    def _note_change(self, bulbs, source):
+    _ACTION_KINDS = {
+        "on": ("power", "light"),
+        "off": ("off",),
+        "bright": ("bright", "light"),
+        "temp": ("color", "light"),
+        "rgb": ("color", "light"),
+    }
+
+    def _note_change(self, bulbs, source, actions=None):
+        """Record an accepted operation for each bulb; returns its timestamp.
+
+        `actions` are the command actions this operation will send (a single
+        action, a tuple, or None for "all kinds", e.g. a preset).
+        """
         t = time.monotonic()
+        if actions is None:
+            actions = tuple(self._ACTION_KINDS)
+        elif isinstance(actions, str):
+            actions = (actions,)
+        kinds = set()
+        for a in actions:
+            kinds.update(self._ACTION_KINDS.get(a, ()))
         for b in bulbs:
             self._last_change[b] = (t, source)
+            c = self._changes.setdefault(b, {})
+            for k in kinds:
+                c[k] = t
         return t
 
     def _changed_since(self, bulb, since) -> bool:
         lc = self._last_change.get(bulb)
         return bool(lc and lc[0] > since)
 
-    def _change_guard(self, accepted_at):
-        """Guard for _send: False once a bulb changed after the operation was accepted."""
-        return lambda b: not self._changed_since(b, accepted_at)
+    def _superseded(self, bulb, accepted_at, action) -> bool:
+        """True if a newer change replaces this pending action of the accepted op.
+
+        A newer "off" replaces everything pending. Any newer command that
+        lights the bulb (on / brightness / colour / white) replaces a pending
+        "off". Otherwise only a newer change of the same kind replaces it.
+        """
+        c = self._changes.get(bulb)
+        if not c:
+            return False
+        if action == "off":
+            return c.get("light", 0.0) > accepted_at
+        if action == "on":
+            return max(c.get("off", 0.0), c.get("power", 0.0)) > accepted_at
+        if action == "bright":
+            return max(c.get("off", 0.0), c.get("bright", 0.0)) > accepted_at
+        if action in ("temp", "rgb"):
+            return max(c.get("off", 0.0), c.get("color", 0.0)) > accepted_at
+        return self._changed_since(bulb, accepted_at)
+
+    def _any_superseded(self, bulbs, accepted_at, action) -> bool:
+        return any(self._superseded(b, accepted_at, action) for b in bulbs)
+
+    def _change_guard(self, accepted_at, action=None):
+        """Guard for _send: False once the pending action is superseded."""
+        if action is None:
+            return lambda b: not self._changed_since(b, accepted_at)
+        return lambda b: not self._superseded(b, accepted_at, action)
 
     def _schedule_bulbs(self, sc):
         """Bulb names a schedule will touch (preset contents, or its target)."""
@@ -1093,34 +1143,34 @@ class Controller:
     async def apply_bulb_states(self, bulb_states: dict, ramp: float = 0, accepted_at=None):
         names = [n for n in bulb_states if n in self.bulbs]
         if accepted_at is None:
-            accepted_at = self._note_change(names, "manual")
-        guard = self._change_guard(accepted_at)
+            accepted_at = self._note_change(names, "manual")   # all kinds
+        g_off = self._change_guard(accepted_at, "off")
+        g_color = self._change_guard(accepted_at, "temp")
+        g_on = self._change_guard(accepted_at, "on")
+        g_bright = self._change_guard(accepted_at, "bright")
         for name, st in bulb_states.items():
             if name not in self.bulbs:
                 continue
             if self._skip_bad_address(name):
                 continue
-            if self._changed_since(name, accepted_at):
-                log.info("preset/schedule skipped %s: newer command", name)
-                continue
             self.cancel_ramps(name)
             try:
                 if not st.get("on", True):
                     # Setting a bulb off keeps its remembered fade-off brightness
-                    await self._send(name, "off", None, guard=guard)
+                    await self._send(name, "off", None, guard=g_off)
                     continue
                 if st.get("mode") == "color" and st.get("rgb"):
-                    await self._send(name, "rgb", st["rgb"], guard=guard)
+                    await self._send(name, "rgb", st["rgb"], guard=g_color)
                 else:
-                    await self._send(name, "temp", st.get("temp", 50), guard=guard)
+                    await self._send(name, "temp", st.get("temp", 50), guard=g_color)
                 bri = int(st.get("brightness", 100))
                 if ramp and ramp > 0:
-                    await self._send(name, "on", None, guard=guard)
-                    await self._send(name, "bright", 1, guard=guard)
+                    await self._send(name, "on", None, guard=g_on)
+                    await self._send(name, "bright", 1, guard=g_bright)
                     self.start_ramp(name, 1, max(1, bri), ramp, supersede_after=accepted_at)
                 else:
-                    await self._send(name, "on", None, guard=guard)
-                    await self._send(name, "bright", bri, guard=guard)
+                    await self._send(name, "on", None, guard=g_on)
+                    await self._send(name, "bright", bri, guard=g_bright)
             except Superseded:
                 log.info("preset/schedule skipped %s after lock: newer command", name)
                 continue
@@ -1329,7 +1379,7 @@ class Controller:
             if only is not None:
                 states = {k: v for k, v in states.items() if k in only}
             touched = [b for b in states if b in self.bulbs]
-            accepted = self._note_change(touched, src)
+            accepted = self._note_change(touched, src)   # all kinds
             await self.apply_bulb_states(states, ramp=ramp, accepted_at=accepted)
             return
         if isinstance(target, str) and target.startswith("group:"):
@@ -1346,22 +1396,36 @@ class Controller:
         good = [m for m in members if not self._skip_bad_address(m)]
         if not good:
             return
-        accepted = self._note_change(good, src)   # accepted: before any waiting
-        guard = self._change_guard(accepted)
+        accepted = self._note_change(good, src, self._act_actions(act, ramp))
         for name in good:
-            if self._changed_since(name, accepted):
-                log.info("schedule %s skipped %s: newer command", sc.get("id"), name)
-                continue
-            await self._schedule_apply(name, act, ramp, guard=guard, supersede_after=accepted)
+            await self._schedule_apply(name, act, ramp, accepted=accepted,
+                                       supersede_after=accepted)
 
-    async def _schedule_apply(self, name, act, ramp, guard=None, supersede_after=None):
+    @staticmethod
+    def _act_actions(act, ramp):
+        kind = act.get("kind")
+        if kind == "off":
+            return ("off", "bright") if ramp > 0 else ("off",)
+        if kind == "on":
+            a = ["on", "bright"]
+            a.append("rgb" if (act.get("mode") == "color" and act.get("rgb")) else "temp")
+            return tuple(a)
+        return None
+
+    async def _schedule_apply(self, name, act, ramp, accepted=None, supersede_after=None):
         """Apply an on/off schedule action to one bulb (or 'all')."""
         kind = act.get("kind")
-        if guard is not None and not guard(name):
+        pending = self._act_actions(act, ramp) or ()
+        if accepted is not None and pending and all(
+                self._superseded(name, accepted, a) for a in pending):
             log.info("schedule skipped %s: newer command", name)
             return
         if name == "all" or name in self.bulbs:
             self.cancel_ramps(name)
+        g_off = self._change_guard(accepted, "off") if accepted is not None else None
+        g_color = self._change_guard(accepted, "rgb") if accepted is not None else None
+        g_on = self._change_guard(accepted, "on") if accepted is not None else None
+        g_bright = self._change_guard(accepted, "bright") if accepted is not None else None
         if kind == "off":
             if ramp > 0:
                 bulbs = [b for b in self._bulbs_for(name) if not self._skip_bad_address(b)]
@@ -1371,11 +1435,14 @@ class Controller:
                     # turn it on); just send a plain off in case the record is
                     # wrong, leaving the saved brightness alone.
                     try:
-                        await self._send(b, "off", None, guard=guard)
+                        await self._send(b, "off", None, guard=g_off)
                     except Superseded:
                         log.info("schedule fade-off skipped %s: newer command", b)
                 for b in bulbs:
-                    if b in off_bulbs or (guard is not None and not guard(b)):
+                    if b in off_bulbs:
+                        continue
+                    if accepted is not None and self._superseded(b, accepted, "off") \
+                            and self._superseded(b, accepted, "bright"):
                         continue
                     cur = self.state[b]["brightness"]
                     # setdefault: a new fade-off started mid-fade must keep
@@ -1390,24 +1457,24 @@ class Controller:
                     self._save_saved_brightness()
             else:
                 try:
-                    await self._send(name, "off", None, guard=guard)
+                    await self._send(name, "off", None, guard=g_off)
                 except Superseded:
                     log.info("schedule off skipped %s: newer command", name)
         elif kind == "on":
             bri = int(act.get("brightness", 100))
             try:
                 if act.get("mode") == "color" and act.get("rgb"):
-                    await self._send(name, "rgb", act["rgb"], guard=guard)
+                    await self._send(name, "rgb", act["rgb"], guard=g_color)
                 else:
-                    await self._send(name, "temp", int(act.get("temp", 50)), guard=guard)
+                    await self._send(name, "temp", int(act.get("temp", 50)), guard=g_color)
                 if ramp > 0:
-                    await self._send(name, "on", None, guard=guard)
-                    await self._send(name, "bright", 1, guard=guard)
+                    await self._send(name, "on", None, guard=g_on)
+                    await self._send(name, "bright", 1, guard=g_bright)
                     self.start_ramp(name, 1, max(1, bri), ramp,
                                     supersede_after=supersede_after)
                 else:
-                    await self._send(name, "on", None, guard=guard)
-                    await self._send(name, "bright", bri, guard=guard)
+                    await self._send(name, "on", None, guard=g_on)
+                    await self._send(name, "bright", bri, guard=g_bright)
             except Superseded:
                 log.info("schedule on skipped %s: newer command", name)
 
