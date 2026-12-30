@@ -291,6 +291,7 @@
       <button data-k="cancel" style="font-size:.8rem">Cancel</button>
       <button data-k="0">0</button>
       <button data-k="del" style="font-size:.9rem">⌫</button>
+      <button data-k="ok" style="grid-column:1/-1;font-size:.95rem">OK</button>
     </div>
   </div>
 </div>
@@ -730,7 +731,7 @@ async function pinStep() {
     }
   }
 }
-function drawPin() { $('pinDots').textContent = '●'.repeat(pinBuf.length) + '○'.repeat(Math.max(0, 4 - pinBuf.length)); }
+function drawPin() { $('pinDots').textContent = '●'.repeat(pinBuf.length) + '○'.repeat(Math.max(0, 8 - pinBuf.length)); }
 $('keypad').addEventListener('click', ev => {
   const k = ev.target.closest('button')?.dataset.k; if (!k) return;
   if (k === 'cancel') {
@@ -739,13 +740,18 @@ $('keypad').addEventListener('click', ev => {
     pinTarget = null; openPicker(); return;
   }
   if (k === 'del') { pinBuf = pinBuf.slice(0, -1); drawPin(); return; }
-  if (pinBuf.length >= 4) return;
+  if (k === 'ok') {
+    if (pinBuf.length < 4) { $('pinErr').textContent = 'PIN must be 4-8 digits'; return; }
+    if (pinMode === 'unlock') submitPin(); else pinStep();
+    return;
+  }
+  if (pinBuf.length >= 8) return;
   pinBuf += k; drawPin();
-  if (pinBuf.length === 4) { if (pinMode === 'unlock') submitPin(); else pinStep(); }
 });
 $('changePinBtn').addEventListener('click', openChangePin);
 async function submitPin() {
   const p = pinTarget; const pin = pinBuf;
+  if (pin.length < 4) { $('pinErr').textContent = 'PIN must be 4-8 digits'; return; }
   $('pinErr').textContent = '';
   try {
     const j = await api('POST', '/api/unlock', { profile: p.id, pin });

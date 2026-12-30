@@ -57,6 +57,8 @@ def main():
 
     if a.pin and a.remove_pin:
         ap.error("--pin and --remove-pin cannot be combined")
+    if a.pin and not (a.pin.isdigit() and 4 <= len(a.pin) <= 8):
+        ap.error("PIN must be 4 to 8 digits")
     if a.restricted and a.unrestricted:
         ap.error("--restricted and --unrestricted cannot be combined")
 
