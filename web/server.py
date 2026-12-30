@@ -189,6 +189,7 @@ class Controller:
         self._unlock_lock = asyncio.Lock()
         self._last_change = {}    # bulb -> (monotonic time, source of last command)
         self._failed_retries = {}  # fired key -> {"at": monotonic, "bulbs": set}
+        self.saved_brightness = {}  # bulb -> brightness before a fade-off
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
@@ -485,6 +486,17 @@ class Controller:
                         await s.set_rgb(target, int(value[0]), int(value[1]), int(value[2]))
                     await asyncio.sleep(0.25)
                     apply_states()
+                    if action == "on":
+                        # turning on after a fade-off: restore the brightness
+                        # remembered before the fade instead of leaving it at 1%
+                        names = list(self.bulbs) if bulb == "all" else [bulb]
+                        restore = [(n, self.saved_brightness[n]) for n in names
+                                   if n in self.saved_brightness]
+                        for n, b in restore:
+                            await s.set_brightness(self._target(n), int(b))
+                        for n, b in restore:
+                            self.saved_brightness.pop(n, None)
+                            self.state[n]["brightness"] = int(b)
                     self._save_state()
                     self.last_error = None
                     return
@@ -554,6 +566,16 @@ class Controller:
             if then_off:
                 for tgt in self._ramp_targets(bulb, exclude):
                     await self._send(tgt, "off", None)
+                # Remember the pre-fade brightness in the tracked state too.
+                restored = False
+                for b in self._bulbs_for(bulb):
+                    if b in exclude:
+                        continue
+                    if b in self.saved_brightness:
+                        self.state[b]["brightness"] = self.saved_brightness[b]
+                        restored = True
+                if restored:
+                    self._save_state()
         except asyncio.CancelledError:
             pass
         except Exception as e:  # noqa: BLE001
@@ -572,10 +594,15 @@ class Controller:
                 self.cancel_ramps(name)
                 await self._send(name, action, value)
                 self._note_change([name], "manual")
+                if action in ("bright", "temp", "rgb"):
+                    self.saved_brightness.pop(name, None)
             return
         self.cancel_ramps(bulb)
         await self._send(bulb, action, value)
         self._note_change(self._bulbs_for(bulb), "manual")
+        if action in ("bright", "temp", "rgb"):
+            for b in self._bulbs_for(bulb):
+                self.saved_brightness.pop(b, None)
 
     def _bulbs_for(self, target):
         """Bulb names a command target ('all' | bulb | 'group:<id>') touches."""
@@ -615,6 +642,7 @@ class Controller:
             if name not in self.bulbs:
                 continue
             self.cancel_ramps(name)
+            self.saved_brightness.pop(name, None)
             if not st.get("on", True):
                 await self._send(name, "off", None)
                 continue
@@ -773,11 +801,19 @@ class Controller:
             self.cancel_ramps(name)
         if kind == "off":
             if ramp > 0:
-                if name == "all":
-                    cur = max([st["brightness"] for st in self.state.values()] or [100])
-                else:
-                    cur = self.state.get(name, {}).get("brightness", 100)
-                self.start_ramp(name, max(1, int(cur)), 1, ramp, then_off=True)
+                bulbs = self._bulbs_for(name)
+                off_bulbs = [b for b in bulbs if not self.state[b]["on"]]
+                for b in off_bulbs:
+                    # Recorded as off: never fade it (brightness steps could
+                    # turn it on); just send a plain off in case the record is
+                    # wrong, leaving the saved brightness alone.
+                    await self._send(b, "off", None)
+                for b in bulbs:
+                    if b in off_bulbs:
+                        continue
+                    cur = self.state[b]["brightness"]
+                    self.saved_brightness[b] = int(cur)
+                    self.start_ramp(b, max(1, int(cur)), 1, ramp, then_off=True)
             else:
                 await self._send(name, "off", None)
         elif kind == "on":
