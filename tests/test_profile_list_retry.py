@@ -12,3 +12,6 @@ def test_profile_list_failure_has_message_retry_and_preserves_login():
         "boot still swallows the load failure and clears the session"
     assert "sessionOrPicker" in html, "no session activation after the retry succeeds"
     assert "Loading profiles" in html
+    body = html[html.index("async function sessionOrPicker"):html.index("async function boot")]
+    assert "modalPicker').style.display = 'none'" in body, \
+        "restored session leaves the picker overlay visible"

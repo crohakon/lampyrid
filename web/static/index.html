@@ -667,6 +667,7 @@ async function sessionOrPicker() {
   const prof = (token && sid) ? profiles.find(p => p.id === sid) : null;
   if (prof) {
     activeProfile = prof;
+    $('modalPicker').style.display = 'none';
     document.body.classList.toggle('guest', !!activeProfile.restricted);
     setProfileChip();
     $('guestPanel').style.display = activeProfile.restricted ? '' : 'none';
