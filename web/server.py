@@ -53,6 +53,8 @@ PIN_BASE_BLOCK = 30          # seconds blocked after the 5th miss
 PIN_MAX_BLOCK = 900          # 15 minutes cap
 PIN_MAX_ENTRIES = 1024       # bound on the (profile, client) tracking table
 FIRED_RETENTION = 2 * 86400  # seconds a completed schedule run is remembered
+OFF_RETRY_SECONDS = 5.0     # wait between retries of a failed final fade-off
+OFF_RETRY_WINDOW = 300.0    # keep retrying a failed final off for up to 5 minutes
 
 log = logging.getLogger("lampyrid")
 
@@ -622,6 +624,32 @@ class Controller:
             return []
         return ["all"] if len(remaining) == len(self.bulbs) else remaining
 
+    async def _retry_final_off(self, pending):
+        """Retry a failed final 'off' for up to OFF_RETRY_WINDOW seconds.
+
+        Stops for any bulb changed by a newer command since the first failure.
+        """
+        failed_at = time.monotonic()
+        remaining = [b for b in pending if b in self.bulbs]
+        attempts = max(1, int(OFF_RETRY_WINDOW / OFF_RETRY_SECONDS))
+        for _ in range(attempts):
+            if not remaining:
+                return
+            await asyncio.sleep(OFF_RETRY_SECONDS)
+            if time.monotonic() - failed_at > OFF_RETRY_WINDOW:
+                return
+            for b in list(remaining):
+                lc = self._last_change.get(b)
+                if lc and lc[0] > failed_at:
+                    log.info("fade-off retry for %s dropped: newer command", b)
+                    remaining.remove(b)
+                    continue
+                try:
+                    await self._send(b, "off", None)
+                    remaining.remove(b)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("fade-off retry for %s failed: %s", b, e)
+
     async def _ramp(self, bulb, start, end, minutes, then_off, exclude=None):
         exclude = exclude if exclude is not None else set()
         try:
@@ -647,10 +675,15 @@ class Controller:
                         await self._send(tgt, "off", None)
                     except Exception as e:  # noqa: BLE001
                         log.warning("ramp %s final off failed: %s", tgt, e)
-                # Remember the pre-fade brightness in the tracked state too.
+                pending = [b for b in self._bulbs_for(bulb)
+                           if b not in exclude and self.state.get(b, {}).get("on")]
+                if pending:
+                    await self._retry_final_off(pending)
+                # Remember the pre-fade brightness in the tracked state too,
+                # but only for bulbs whose off actually succeeded.
                 restored = False
                 for b in self._bulbs_for(bulb):
-                    if b in exclude:
+                    if b in exclude or self.state[b]["on"]:
                         continue
                     if b in self.saved_brightness:
                         self.state[b]["brightness"] = self.saved_brightness[b]
