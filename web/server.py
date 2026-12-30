@@ -262,6 +262,7 @@ class Controller:
         self._invalid_log = {}    # schedule id -> signature of the last logged error
         self._started_at = time.monotonic()  # startup time; newer commands win over resumed fades
         self._bad_addr_logged = set()  # (bulb, address repr) already warned about
+        self._bad_cfg_sig = None       # last invalid bulbs.json structure logged
 
     # ---- last-known state persistence ---------------------------------
     def _load_state(self):
@@ -427,6 +428,26 @@ class Controller:
         except OSError:
             return None
 
+    @staticmethod
+    def _cfg_valid(cfg) -> bool:
+        if not isinstance(cfg, dict):
+            return False
+        bulbs = cfg.get("bulbs")
+        if not isinstance(bulbs, dict):
+            return False
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in bulbs.items()):
+            return False
+        addrs = cfg.get("mesh_addresses", {})
+        if not isinstance(addrs, dict):
+            return False
+        for key in ("web", "location"):
+            if cfg.get(key) is not None and not isinstance(cfg[key], dict):
+                return False
+        ble = cfg.get("ble_address")
+        if ble is not None and not isinstance(ble, str):
+            return False
+        return True
+
     def reload_if_changed(self):
         m = self._mtime(CFG)
         if m is None or m == self._cfg_mtime:
@@ -435,6 +456,18 @@ class Controller:
             cfg = json.loads(CFG.read_text())
         except Exception:
             return
+        if not self._cfg_valid(cfg):
+            self._cfg_mtime = m
+            try:
+                sig = json.dumps(cfg, sort_keys=True, default=str)
+            except Exception:  # noqa: BLE001
+                sig = repr(cfg)
+            if self._bad_cfg_sig != sig:
+                self._bad_cfg_sig = sig
+                log.error("bulbs.json has an invalid structure; "
+                          "keeping the last good configuration")
+            return
+        self._bad_cfg_sig = None
         bulbs = cfg.get("bulbs", {})
         addrs = cfg.get("mesh_addresses", {})
         new_state = {n: self.state.get(
