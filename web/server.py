@@ -565,6 +565,9 @@ class Controller:
 
     # ---- BLE plumbing -------------------------------------------------
     async def _connect(self):
+        if not self.primary:
+            raise RuntimeError(
+                "no gateway bulb configured: set ble_address or add a bulb in bulbs.json")
         addr = self.primary.upper()
         found = asyncio.Event()
         box = {}
