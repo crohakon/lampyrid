@@ -793,8 +793,33 @@ class Controller:
             if self.ramps.get(bulb) is asyncio.current_task():
                 self.ramps.pop(bulb, None)
 
+    def validate_command(self, bulb, action, value):
+        """Validate a UI command before anything touches Bluetooth or state."""
+        if not isinstance(bulb, str) or not bulb:
+            raise ValueError("bulb must be a name, 'all' or 'group:<id>'")
+        if bulb.startswith("group:"):
+            g = self.group_by_id(bulb[6:])
+            if not g or not g["bulbs"]:
+                raise ValueError("unknown group")
+        elif bulb != "all" and bulb not in self.bulbs:
+            raise ValueError(f"unknown bulb {bulb!r}")
+        if action not in ("on", "off", "bright", "temp", "rgb"):
+            raise ValueError(f"unknown action {action!r}")
+
+        def whole(v, lo, hi):
+            return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+        if action in ("bright", "temp"):
+            if not whole(value, 0, 100):
+                raise ValueError(f"{action} must be a whole number 0 to 100")
+        elif action == "rgb":
+            if not (isinstance(value, (list, tuple)) and len(value) == 3
+                    and all(whole(x, 0, 255) for x in value)):
+                raise ValueError("colour must be three whole numbers 0 to 255")
+
     # ---- UI command entry (manual cancels ramps) ----------------------
     async def command(self, bulb: str, action: str, value=None):
+        self.validate_command(bulb, action, value)
         if isinstance(bulb, str) and bulb.startswith("group:"):
             g = self.group_by_id(bulb[6:])
             if not g or not g["bulbs"]:
